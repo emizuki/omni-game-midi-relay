@@ -139,11 +139,11 @@ async fn saturation_evicts_slow_peer_without_stalling_healthy_peer() {
 }
 #[tokio::test]
 async fn concurrent_senders_have_identical_observer_order() {
-    let r = Rooms::new(4);
+    let r = Rooms::new(5);
     let mut regs = Vec::new();
     let mut receivers = Vec::new();
     for _ in 0..4 {
-        let (tx, rx) = outbox(32, 4096);
+        let (tx, rx) = outbox(64, 4096);
         let reg = r.register(tx);
         r.join(reg.id, RoomName::parse("a").unwrap()).unwrap();
         regs.push(reg);
@@ -153,6 +153,13 @@ async fn concurrent_senders_have_identical_observer_order() {
         for _ in 0..(4 - i) {
             text(rx).await;
         }
+    }
+    let (tx, mut slow) = outbox(1, 4096);
+    let slow_reg = r.register(tx);
+    r.join(slow_reg.id, RoomName::parse("a").unwrap()).unwrap();
+    let held = slow.recv().await.unwrap();
+    for rx in &mut receivers {
+        assert_eq!(text(rx).await["member_count"], 5);
     }
     let barrier = Arc::new(Barrier::new(2));
     std::thread::scope(|scope| {
@@ -166,6 +173,10 @@ async fn concurrent_senders_have_identical_observer_order() {
                     let mut b = vec![1];
                     b.extend(((i * 100 + n) as i64).to_be_bytes());
                     r.relay(id, parse_binary(b.into(), 32).unwrap()).unwrap();
+                    r.relay(id, stop()).unwrap();
+                }
+                if i == 0 {
+                    r.leave(id).unwrap();
                 }
             });
         }
@@ -173,12 +184,40 @@ async fn concurrent_senders_have_identical_observer_order() {
     let mut vectors = Vec::new();
     for rx in receivers.iter_mut().skip(2) {
         let mut v = Vec::new();
-        for _ in 0..16 {
+        for _ in 0..34 {
             v.push(next(rx).await);
         }
         vectors.push(v);
     }
     assert_eq!(vectors[0], vectors[1]);
+    assert_eq!(
+        vectors[0]
+            .iter()
+            .filter(|m| matches!(m,Message::Binary(b) if b.as_ref()==b"\x02"))
+            .count(),
+        16
+    );
+    for i in 0..2 {
+        for n in 0..8 {
+            let mut bytes = vec![1];
+            bytes.extend(((i * 100 + n) as i64).to_be_bytes());
+            assert!(vectors[0].contains(&Message::Binary(bytes.into())));
+        }
+    }
+    assert_eq!(slow.close_reason().unwrap().code, ErrorCode::SlowConsumer);
+    assert!(!r.is_joined(slow_reg.id));
+    drop(held);
+    loop {
+        if next(&mut receivers[0]).await == encode_server(ServerMessage::Left) {
+            break;
+        }
+    }
+    r.relay(regs[1].id, stop()).unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), receivers[0].recv())
+            .await
+            .is_err()
+    );
 }
 #[tokio::test]
 async fn simultaneous_first_join_and_many_distinct_rooms() {

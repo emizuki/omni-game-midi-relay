@@ -140,7 +140,7 @@ cargo build --release --locked
 
 Permanent tests exercise protocol/resource boundaries, queue charges held during writes, Unicode/strict JSON, concurrent ordering, actual TLS/WSS peers, non-reader eviction, lifecycle cleanup, executable failure exits, SIGTERM, restart/certificate replacement, and actual log privacy.
 
-Observed locally on macOS arm64: the quality gates above passed with 49 tests, and the release binary handled three independent Python WSS clients with normal strict TLS verification against a throwaway CA. Room isolation, timestamp-transparent echo, stop echo, MIDI sender exclusion, leave/rejoin without history, and a local pending-start cancellation/positive-start probe passed. Removing cancellation made the negative probe fail; restoration passed. SIGTERM exited successfully. Temporary keys, client, and service were not shipped.
+Observed locally on macOS arm64: the quality gates above passed with 53 tests, and the release binary handled three independent Python WSS clients with normal strict TLS verification against a throwaway CA. Room isolation, timestamp-transparent echo, stop echo, MIDI sender exclusion, leave/rejoin without history, and a local pending-start cancellation/positive-start probe passed. Removing cancellation made the negative probe fail; restoration passed. A fresh release-binary regression smoke also confirmed malformed non-leaf DER rejection before listening, trusted WSS with valid non-leaf certificates, object-valued operation rejection with Close 1008, valid join/play/stop echo, shutdown Close 1001, and log privacy. SIGTERM exited successfully. Temporary keys, clients, and services were not shipped.
 
 Local smoke is not public-network or game-input certification. Before release:
 

@@ -14,6 +14,11 @@ pub fn load_tls(cert_path: &Path, key_path: &Path) -> Result<Arc<rustls::ServerC
     if chain.is_empty() {
         return Err(TlsError::Invalid);
     }
+    // with_single_cert parses the leaf below. Check all non-leaf DER without
+    // building a trust store or copying certificates; client trust stays separate.
+    for cert in chain.iter().skip(1) {
+        rustls::server::ParsedCertificate::try_from(cert)?;
+    }
     let key = rustls_pemfile::private_key(&mut BufReader::new(File::open(key_path)?))?
         .ok_or(TlsError::Invalid)?;
     Ok(Arc::new(

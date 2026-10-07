@@ -70,12 +70,19 @@ impl RawPeer {
         .unwrap()
     }
     async fn close_code(&mut self) -> u16 {
-        loop {
-            let (op, p) = self.recv().await;
-            if op == 8 {
-                return u16::from_be_bytes([p[0], p[1]]);
-            }
+        let (mut op, mut payload) = self.recv().await;
+        if op == 1 {
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&payload).unwrap()["type"],
+                "error"
+            );
+            (op, payload) = self.recv().await;
         }
+        assert_eq!(
+            op, 8,
+            "unexpected frame before close (including a second outstanding Ping)"
+        );
+        u16::from_be_bytes([payload[0], payload[1]])
     }
 }
 #[tokio::test]
@@ -357,4 +364,24 @@ async fn peer_control_frames_do_not_consume_application_budget() {
         "joined"
     );
     s.shutdown().await;
+}
+
+#[tokio::test]
+async fn object_valued_operation_is_fatal_on_real_wss() {
+    let f = Fixture::new();
+    for request in [
+        r#"{"type":{"join":null},"room":"a"}"#,
+        r#"{"type":{"leave":null}}"#,
+    ] {
+        let s = TestServer::spawn(f.config()).await;
+        let mut p = WsPeer::connect(s.addr, f.client_tls.clone(), "/ws", Some(PROTOCOL))
+            .await
+            .unwrap();
+        p.send_text(request).await;
+        let error = p.recv_text().await;
+        assert_eq!(error["type"], "error");
+        assert_eq!(error["code"], "invalid_message");
+        assert_eq!(p.close_code().await, 1008);
+        s.shutdown().await;
+    }
 }

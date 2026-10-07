@@ -77,6 +77,9 @@ async fn share_is_transient_and_commands_are_room_local() {
     b.recv_members(1).await;
     b.send_binary(Bytes::from_static(b"\x02")).await;
     assert_eq!(b.recv_binary().await.as_ref(), b"\x02");
+    b.leave().await;
+    assert_eq!(b.join("music").await["member_count"], 1);
+    b.assert_quiet().await;
     s.shutdown().await;
 }
 #[tokio::test]
@@ -493,4 +496,180 @@ async fn sigterm_restart_certificate_reload_and_log_privacy_are_real() {
     assert_eq!(p.join("room-sensitive-7f8ad0").await["member_count"], 1);
     p.assert_quiet().await;
     restarted.stop().await;
+}
+
+#[tokio::test]
+async fn malformed_non_leaf_certificate_is_rejected_before_listener_start() {
+    let f = Fixture::new();
+    let cert = f.dir.path().join("cert.pem");
+    let mut chain = std::fs::read_to_string(&cert).unwrap();
+    chain.push_str("-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n");
+    std::fs::write(&cert, chain).unwrap();
+    let path = f.dir.path().join("config.toml");
+    std::fs::write(&path, config_text(&f, "127.0.0.1:0".parse().unwrap())).unwrap();
+    let output = tokio::time::timeout(
+        Duration::from_secs(5),
+        Command::new(env!("CARGO_BIN_EXE_omni-game-midi-relay"))
+            .arg("--config")
+            .arg(&path)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("malformed chain started a long-lived process")
+    .unwrap();
+    assert!(!output.status.success());
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("event=listening"));
+    assert!(load_tls(&cert, &f.dir.path().join("key.pem")).is_err());
+}
+
+#[tokio::test]
+async fn malformed_upgrade_multiple_offers_and_unicode_use_real_membership() {
+    use tokio::io::AsyncWriteExt;
+    let f = Fixture::new();
+    let mut cfg = f.config();
+    cfg.limits.max_connections = 2;
+    cfg.limits.max_connections_per_ip = 2;
+    cfg.limits.max_members_per_room = 2;
+    let cert_path = f.dir.path().join("cert.pem");
+    let cert = std::fs::read_to_string(&cert_path).unwrap();
+    std::io::Write::write_all(
+        &mut std::fs::OpenOptions::new()
+            .append(true)
+            .open(&cert_path)
+            .unwrap(),
+        cert.as_bytes(),
+    )
+    .unwrap();
+    let s = TestServer::spawn(cfg).await;
+    let tcp = TcpStream::connect(s.addr).await.unwrap();
+    let mut raw = tokio_rustls::TlsConnector::from(f.client_tls.clone())
+        .connect(
+            rustls::pki_types::ServerName::try_from("localhost").unwrap(),
+            tcp,
+        )
+        .await
+        .unwrap();
+    raw.write_all(b"GET /ws HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    let mut response = Vec::new();
+    if let Err(error) = tokio::time::timeout(Duration::from_secs(3), raw.read_to_end(&mut response))
+        .await
+        .unwrap()
+    {
+        assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+    }
+    assert!(!response.starts_with(b"HTTP/1.1 101"));
+    let mut a = WsPeer::connect(
+        s.addr,
+        f.client_tls.clone(),
+        "/ws",
+        Some("unsupported, omni-game-midi-relay.v1"),
+    )
+    .await
+    .unwrap();
+    let mut b = peer(s.addr, &f).await;
+    assert_eq!(a.join(" Ho\u{0302}\u{0300}ng ").await["room"], "hồng");
+    assert_eq!(b.join("HỒNG").await["member_count"], 2);
+    a.recv_members(2).await;
+    b.leave().await;
+    a.recv_members(1).await;
+    assert_eq!(b.join("ΟΣ").await["room"], "ος");
+    a.leave().await;
+    assert_eq!(a.join("ΟΣ").await["member_count"], 2);
+    b.recv_members(2).await;
+    a.send_binary(Bytes::from_static(b"\x02")).await;
+    assert_eq!(a.recv_binary().await.as_ref(), b"\x02");
+    assert_eq!(b.recv_binary().await.as_ref(), b"\x02");
+    s.shutdown().await;
+}
+
+#[tokio::test]
+async fn aborting_file_delivery_repairs_surviving_membership_and_quota() {
+    use omni_game_midi_relay::{
+        resources::Admission,
+        rooms::Rooms,
+        session::{SessionContext, accept_and_run},
+    };
+    let f = Fixture::new();
+    let mut cfg = f.config();
+    cfg.limits.max_connections = 2;
+    cfg.limits.max_connections_per_ip = 2;
+    cfg.limits.max_members_per_room = 2;
+    let cfg = Arc::new(cfg.validate().unwrap());
+    let tls = tokio_rustls::TlsAcceptor::from(
+        load_tls(
+            &cfg.config.tls_cert_chain_path,
+            &cfg.config.tls_private_key_path,
+        )
+        .unwrap(),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let admission = Admission::new(2, 2);
+    let rooms = Rooms::new(2);
+    let (stop, signal) = watch::channel(false);
+    let connect = || async {
+        let connection = WsPeer::connect(addr, f.client_tls.clone(), "/ws", Some(PROTOCOL));
+        let accept = async {
+            let (stream, peer) = listener.accept().await.unwrap();
+            let permit = admission
+                .try_acquire(peer.ip())
+                .expect("aborted session leaked quota");
+            let job = tokio::spawn(accept_and_run(
+                stream,
+                permit,
+                SessionContext {
+                    cfg: cfg.clone(),
+                    tls: tls.clone(),
+                    rooms: rooms.clone(),
+                    shutdown: signal.clone(),
+                },
+            ));
+            (job,)
+        };
+        let (peer, (job,)) = tokio::join!(connection, accept);
+        (peer.unwrap(), job)
+    };
+    let (mut anchor, anchor_job) = connect().await;
+    anchor.join("abort-live").await;
+    let (mut victim, victim_job) = connect().await;
+    victim.join("abort-live").await;
+    anchor.recv_members(2).await;
+    let mut file = vec![3, 0, 1, b'a'];
+    file.resize(4 * 1024 * 1024 + 4, 7);
+    let file = Bytes::from(file);
+    anchor.send_binary(file.clone()).await;
+    assert_eq!(anchor.recv_text().await["recipient_count"], 1);
+    victim_job.abort();
+    assert!(victim_job.await.unwrap_err().is_cancelled());
+    anchor.recv_members(1).await;
+    let (mut replacement, replacement_job) = connect().await;
+    assert_eq!(replacement.join("abort-live").await["member_count"], 2);
+    anchor.recv_members(2).await;
+    replacement.send_binary(Bytes::from_static(b"\x02")).await;
+    assert_eq!(anchor.recv_binary().await.as_ref(), b"\x02");
+    assert_eq!(replacement.recv_binary().await.as_ref(), b"\x02");
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match victim.0.next().await {
+                Some(Ok(tokio_tungstenite::tungstenite::Message::Binary(bytes))) => {
+                    assert_eq!(bytes, file)
+                }
+                None | Some(Err(_)) => break,
+                other => panic!("unexpected aborted-session frame: {other:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    stop.send_replace(true);
+    for job in [anchor_job, replacement_job] {
+        tokio::time::timeout(Duration::from_secs(5), job)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+    }
 }

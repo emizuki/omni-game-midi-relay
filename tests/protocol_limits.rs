@@ -61,12 +61,22 @@ fn strict_json_requests() {
         parse_request(r#"{"type":"leave"}"#).unwrap(),
         Request::Leave
     );
+    assert_eq!(
+        parse_request(r#"{"type":"\u006aoin","room":"a"}"#).unwrap(),
+        Request::Join { room: "a".into() }
+    );
     for raw in [
         r#"{"type":"join","room":"a","room":"b"}"#,
         r#"{"type":"join","type":"leave","room":"a"}"#,
         r#"{"type":"leave","room":"a"}"#,
         r#"{"type":"join","room":"a","target":"x"}"#,
         r#"{"type":"join"}"#,
+        r#"{"type":{"join":null},"room":"a"}"#,
+        r#"{"type":{"leave":null}}"#,
+        r#"{"type":0,"room":"a"}"#,
+        r#"{"type":false,"room":"a"}"#,
+        r#"{"type":["join"],"room":"a"}"#,
+        r#"{"type":null,"room":"a"}"#,
         r#"[]"#,
     ] {
         assert_eq!(parse_request(raw).unwrap_err(), ErrorCode::InvalidMessage);
@@ -129,6 +139,19 @@ fn queue_fits_encoded_unicode_text_and_binary() {
                 <= 302
         );
     }
+    let high = "max_members_per_room=1024\nmax_midi_bytes=32\noutbound_queue_bytes=";
+    for n in [302, 303] {
+        assert!(config(&format!("{high}{n}")).validate().is_err());
+    }
+    let high_config = config(&format!("{high}304")).validate().unwrap();
+    assert!(
+        encode_server(ServerMessage::Members {
+            room: &"🎵".repeat(64),
+            member_count: 1024
+        })
+        .len()
+            <= high_config.config.limits.outbound_queue_bytes
+    );
 }
 #[test]
 fn invalid_configuration_relationships_are_rejected() {

@@ -93,11 +93,28 @@ impl<'de> Deserialize<'de> for Request {
             Type,
             Room,
         }
-        #[derive(Deserialize)]
-        #[serde(rename_all = "snake_case")]
         enum Operation {
             Join,
             Leave,
+        }
+        impl<'de> Deserialize<'de> for Operation {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                struct OperationVisitor;
+                impl serde::de::Visitor<'_> for OperationVisitor {
+                    type Value = Operation;
+                    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                        f.write_str("join or leave string")
+                    }
+                    fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Operation, E> {
+                        match value {
+                            "join" => Ok(Operation::Join),
+                            "leave" => Ok(Operation::Leave),
+                            _ => Err(E::custom("unknown operation")),
+                        }
+                    }
+                }
+                d.deserialize_str(OperationVisitor)
+            }
         }
         struct Visitor;
         impl<'de> serde::de::Visitor<'de> for Visitor {
