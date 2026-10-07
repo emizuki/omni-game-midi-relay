@@ -1,7 +1,7 @@
 use std::{sync::Arc,net::SocketAddr,time::Duration};
 use bytes::Bytes;
 use futures_util::{SinkExt,StreamExt};
-use omni_game_midi_relay::{config::{Config,Limits,Timeouts},tls::load_tls,resources::Admission,rooms::Rooms,session::{SessionContext,accept_and_run}};
+use omni_game_midi_relay::{config::{Config,Limits,Timeouts},tls::load_tls,server::serve};
 use tokio::{net::{TcpListener,TcpStream},sync::watch,task::JoinHandle};
 use tokio_rustls::{TlsConnector,client::TlsStream};
 use tokio_tungstenite::{WebSocketStream,client_async,tungstenite::{Message,client::IntoClientRequest}};
@@ -18,12 +18,12 @@ impl Fixture {
     }
     pub fn config(&self)->Config {Config{listen_addr:"127.0.0.1:0".parse().unwrap(),tls_cert_chain_path:self.dir.path().join("cert.pem"),tls_private_key_path:self.dir.path().join("key.pem"),limits:Limits::default(),timeouts:Timeouts::default()}}
 }
-pub struct SingleSession {pub addr:SocketAddr,stop:watch::Sender<bool>,job:JoinHandle<()>}
-impl SingleSession {
+pub struct TestServer {pub addr:SocketAddr,stop:watch::Sender<bool>,job:JoinHandle<()>}
+impl TestServer {
     pub async fn spawn(cfg:Config)->Self {
-        let tls=load_tls(&cfg.tls_cert_chain_path,&cfg.tls_private_key_path).unwrap();let cfg=Arc::new(cfg.validate().unwrap());
+        let cfg=Arc::new(cfg.validate().unwrap());let tls=load_tls(&cfg.config.tls_cert_chain_path,&cfg.config.tls_private_key_path).unwrap();
         let listener=TcpListener::bind(cfg.config.listen_addr).await.unwrap();let addr=listener.local_addr().unwrap();let(stop,shutdown)=watch::channel(false);
-        let job=tokio::spawn(async move {let(stream,ip)=listener.accept().await.unwrap();let a=Admission::new(cfg.config.limits.max_connections,cfg.config.limits.max_connections_per_ip);let permit=a.try_acquire(ip.ip()).unwrap();let rooms=Rooms::new(cfg.config.limits.max_members_per_room);let _result=accept_and_run(stream,permit,SessionContext{cfg,tls:tls.into(),rooms,shutdown}).await;});
+        let job=tokio::spawn(async move {serve(listener,cfg,tls,shutdown).await.unwrap();});
         Self{addr,stop,job}
     }
     pub async fn shutdown(self){self.stop.send_replace(true);tokio::time::timeout(Duration::from_secs(5),self.job).await.unwrap().unwrap();}
@@ -31,17 +31,23 @@ impl SingleSession {
 pub struct WsPeer(pub WebSocketStream<TlsStream<TcpStream>>);
 impl WsPeer {
     pub async fn connect(addr:SocketAddr,client:Arc<rustls::ClientConfig>,path:&str,protocol:Option<&str>)->Result<Self,BoxError>{
+        tokio::time::timeout(Duration::from_secs(5),async {
         let tcp=TcpStream::connect(addr).await?;let tls=TlsConnector::from(client).connect(rustls::pki_types::ServerName::try_from("localhost")?,tcp).await?;
         let mut request=format!("wss://localhost:{}{path}",addr.port()).into_client_request()?;
         if let Some(p)=protocol {request.headers_mut().insert("Sec-WebSocket-Protocol",p.parse()?);}
-        let(ws,_)=client_async(request,tls).await?;Ok(Self(ws))
+        let(ws,_)=client_async(request,tls).await?;Ok::<_,BoxError>(Self(ws))
+        }).await?
     }
     pub async fn send_text(&mut self,s:&str){self.0.send(Message::Text(s.to_owned().into())).await.unwrap();}
     pub async fn send_binary(&mut self,b:Bytes){self.0.send(Message::Binary(b)).await.unwrap();}
-    pub async fn recv(&mut self)->Message {loop{let m=tokio::time::timeout(Duration::from_secs(5),self.0.next()).await.unwrap().unwrap().unwrap();if matches!(m,Message::Ping(_)){self.0.flush().await.unwrap();continue;}return m;}}
+    pub async fn recv(&mut self)->Message {tokio::time::timeout(Duration::from_secs(5),async {loop{let m=self.0.next().await.unwrap().unwrap();if matches!(m,Message::Ping(_)){self.0.flush().await.unwrap();continue;}return m;}}).await.unwrap()}
     pub async fn recv_text(&mut self)->serde_json::Value {serde_json::from_str(self.recv().await.to_text().unwrap()).unwrap()}
     pub async fn recv_binary(&mut self)->Bytes {match self.recv().await{Message::Binary(b)=>b,m=>panic!("expected binary: {m:?}")}}
     pub async fn join(&mut self,room:&str)->serde_json::Value{self.send_text(&serde_json::json!({"type":"join","room":room}).to_string()).await;let v=self.recv_text().await;assert_eq!(v["type"],"joined");v}
-    pub async fn close_code(&mut self)->u16{loop{if let Message::Close(Some(frame))=self.recv().await{return frame.code.into();}}}
+    pub async fn close_code(&mut self)->u16 {
+        let mut message=self.recv().await;
+        if let Message::Text(text)=&message{assert_eq!(serde_json::from_str::<serde_json::Value>(text).unwrap()["type"],"error");message=self.recv().await;}
+        match message{Message::Close(Some(frame))=>frame.code.into(),other=>panic!("expected close, got {other:?}")}
+    }
     pub async fn close(&mut self){self.0.close(None).await.unwrap();}
 }

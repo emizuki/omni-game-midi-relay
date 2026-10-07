@@ -5,3 +5,4 @@ pub mod outbox;
 pub mod rooms;
 pub mod tls;
 pub mod session;
+pub mod server;
