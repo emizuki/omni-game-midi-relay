@@ -1,0 +1,61 @@
+use bytes::Bytes;
+use omni_game_midi_relay::{config::Config, protocol::*};
+fn config(extra: &str) -> Config {
+    Config::from_toml(&format!("listen_addr = '127.0.0.1:0'\ntls_cert_chain_path = '/tmp/cert'\ntls_private_key_path = '/tmp/key'\n{extra}")).unwrap()
+}
+#[test]
+fn play_bits_and_packet_shapes() {
+    for n in [i64::MIN, -1, 0, 1, i64::MAX] {
+        let mut raw=vec![1]; raw.extend(n.to_be_bytes());
+        let p=parse_binary(Bytes::from(raw.clone()),32).unwrap();
+        assert_eq!(p.kind,PacketKind::Play); assert_eq!(p.bytes.as_ref(),raw);
+        raw.push(0); assert_eq!(parse_binary(raw.into(),32).unwrap_err(),ErrorCode::InvalidMessage);
+    }
+    for raw in [vec![],vec![2,0],vec![4],vec![1,0]] { assert!(parse_binary(raw.into(),32).is_err()); }
+    assert_eq!(parse_binary(Bytes::from_static(&[2]),32).unwrap().kind,PacketKind::Stop);
+}
+#[test]
+fn room_canonicalization_and_unicode_boundaries() {
+    assert_eq!(RoomName::parse("  ĐÀN  ").unwrap(),RoomName::parse("đa\u{0300}n").unwrap());
+    assert_eq!(RoomName::parse("ΟΣ").unwrap().as_str(),"ος");
+    for raw in ["".to_owned(),"a".repeat(65),"🎵".repeat(65),"İ".repeat(64),"a\u{200b}b".to_owned(),"a\u{2028}b".to_owned()] {assert!(RoomName::parse(&raw).is_err());}
+    assert_eq!(RoomName::parse(&"🎵".repeat(64)).unwrap().as_str(),"🎵".repeat(64));
+    assert_ne!(RoomName::parse("a b").unwrap(),RoomName::parse("a  b").unwrap());
+}
+#[test]
+fn strict_json_requests() {
+    assert_eq!(parse_request(r#"{"type":"join","room":"a"}"#).unwrap(),Request::Join{room:"a".into()});
+    assert_eq!(parse_request(r#"{"type":"leave"}"#).unwrap(),Request::Leave);
+    for raw in [r#"{"type":"join","room":"a","room":"b"}"#,r#"{"type":"join","type":"leave","room":"a"}"#,r#"{"type":"leave","room":"a"}"#,r#"{"type":"join","room":"a","target":"x"}"#,r#"{"type":"join"}"#,r#"[]"#] {
+        assert_eq!(parse_request(raw).unwrap_err(),ErrorCode::InvalidMessage);
+    }
+}
+fn midi(name: &[u8], data: &[u8]) -> Bytes {
+    let mut b=vec![3]; b.extend((name.len() as u16).to_be_bytes()); b.extend(name); b.extend(data); b.into()
+}
+#[test]
+fn midi_envelope_and_content_limits() {
+    let valid=midi(b"a.mid", &[9;32]); assert_eq!(parse_binary(valid.clone(),32).unwrap().bytes,valid);
+    assert_eq!(parse_binary(midi(b"a", &[9;33]),32).unwrap_err(),ErrorCode::MessageTooLarge);
+    for name in [b"".as_slice(),b"/a",br"a\b",b".",b"..",b"\xff",b"a\x00", "a\u{200b}".as_bytes()] {
+        assert_eq!(parse_binary(midi(name,b"x"),32).unwrap_err(),ErrorCode::InvalidMessage);
+    }
+    assert!(parse_binary(midi(&[b'a';255],b"x"),32).is_ok());
+    for b in [midi(&[b'a';256],b"x"),midi(b"a",b""),Bytes::from_static(&[3,0,5,b'a']),Bytes::from_static(&[3,0])] {assert!(parse_binary(b,32).is_err());}
+}
+#[test]
+fn queue_fits_encoded_unicode_text_and_binary() {
+    let c="max_connections=64\nmax_connections_per_ip=64\nmax_members_per_room=16\nmax_midi_bytes=32\noutbound_queue_bytes=";
+    for n in [290,301] { assert!(config(&format!("{c}{n}")).validate().is_err()); }
+    assert!(config(&format!("{c}302")).validate().is_ok());
+    for room in ["🎵".repeat(64),r"\".repeat(64),r#"""#.repeat(64)] {
+        assert!(encode_server(ServerMessage::Members{room:&room,member_count:16}).len()<=302);
+    }
+}
+#[test]
+fn invalid_configuration_relationships_are_rejected() {
+    for extra in ["max_connections=1", "message_burst=0", "max_midi_bytes=-1", "max_rooms=4", "heartbeat_timeout_seconds=20", "join_timeout_seconds=9223372036854775807"] {
+        assert!(Config::from_toml(&format!("listen_addr='127.0.0.1:0'\ntls_cert_chain_path='c'\ntls_private_key_path='k'\n{extra}")).and_then(Config::validate).is_err(),"{extra}");
+    }
+    assert!(Config::from_toml("listen_addr='bad'").is_err());
+}

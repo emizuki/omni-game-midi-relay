@@ -4,3 +4,6 @@
 *.key
 *.pem
 .env
+/secrets/
+*.csr
+*.srl
