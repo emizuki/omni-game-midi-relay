@@ -59,3 +59,11 @@ fn invalid_configuration_relationships_are_rejected() {
     }
     assert!(Config::from_toml("listen_addr='bad'").is_err());
 }
+
+#[test]
+fn derived_write_buffer_overhead_must_fit_platform_capacity() {
+    let mut c=config("");
+    c.limits.max_midi_bytes=isize::MAX as usize-258;
+    c.limits.outbound_queue_bytes=isize::MAX as usize;
+    assert!(c.validate().is_err());
+}

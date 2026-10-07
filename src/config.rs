@@ -40,12 +40,13 @@ impl Config {
         ] { if value==0 {return Err(ConfigError::InvalidField(field));} }
         if l.max_members_per_room>l.max_connections { return Err(ConfigError::InvalidField("max_members_per_room")); }
         if l.max_connections_per_ip>l.max_connections { return Err(ConfigError::InvalidField("max_connections_per_ip")); }
+        let now=Instant::now();
         for (field,duration) in [
             ("handshake_timeout_seconds",self.timeouts.handshake),("join_timeout_seconds",self.timeouts.join),
             ("write_timeout_seconds",self.timeouts.write),("heartbeat_interval_seconds",self.timeouts.heartbeat_interval),
             ("heartbeat_timeout_seconds",self.timeouts.heartbeat_timeout),
         ] {
-            if duration.is_zero() || Instant::now().checked_add(duration).is_none() {
+            if duration.is_zero() || now.checked_add(duration).is_none() {
                 return Err(ConfigError::InvalidField(field));
             }
         }
@@ -58,7 +59,9 @@ impl Config {
             return Err(ConfigError::InvalidField("buffer_size"));
         }
         if self.limits.outbound_queue_bytes<max_binary_bytes.max(text) { return Err(ConfigError::InvalidField("outbound_queue_bytes")); }
-        Ok(ValidatedConfig{assembly_limit:max_binary_bytes.max(self.limits.max_text_bytes),min_queue_bytes:max_binary_bytes.max(text),max_binary_bytes,server_text_response_bound:text,config:self})
+        let assembly_limit=max_binary_bytes.max(self.limits.max_text_bytes);
+        if assembly_limit.checked_add(4096).is_none_or(|n|n>isize::MAX as usize){return Err(ConfigError::InvalidField("buffer_size"));}
+        Ok(ValidatedConfig{assembly_limit,min_queue_bytes:max_binary_bytes.max(text),max_binary_bytes,server_text_response_bound:text,config:self})
     }
 }
 pub fn load_config(path:&Path)->Result<ValidatedConfig,ConfigError>{Config::from_toml(&std::fs::read_to_string(path)?)?.validate()}
