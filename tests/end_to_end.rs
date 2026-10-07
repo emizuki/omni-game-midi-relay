@@ -1,125 +1,496 @@
 mod common;
-use common::*;
-use std::{sync::Arc,time::Duration,net::SocketAddr,path::Path};
 use bytes::Bytes;
+use common::*;
 use futures_util::StreamExt;
-use tokio::{net::{TcpListener,TcpStream},io::{AsyncReadExt,AsyncBufReadExt,BufReader},sync::watch,process::{Child,Command},task::JoinHandle};
-use omni_game_midi_relay::{server::serve,tls::load_tls};
+use omni_game_midi_relay::{server::serve, tls::load_tls};
+use std::{net::SocketAddr, path::Path, sync::Arc, time::Duration};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
+    net::{TcpListener, TcpStream},
+    process::{Child, Command},
+    sync::watch,
+    task::JoinHandle,
+};
 impl WsPeer {
-    async fn leave(&mut self){self.send_text(r#"{"type":"leave"}"#).await;assert_eq!(self.recv_text().await["type"],"left");}
-    async fn recv_members(&mut self,count:usize){let v=self.recv_text().await;assert_eq!(v["type"],"members");assert_eq!(v["member_count"],count);}
-    async fn assert_quiet(&mut self){assert!(tokio::time::timeout(Duration::from_millis(100),self.0.next()).await.is_err(),"unexpected room traffic/history");}
+    async fn leave(&mut self) {
+        self.send_text(r#"{"type":"leave"}"#).await;
+        assert_eq!(self.recv_text().await["type"], "left");
+    }
+    async fn recv_members(&mut self, count: usize) {
+        let v = self.recv_text().await;
+        assert_eq!(v["type"], "members");
+        assert_eq!(v["member_count"], count);
+    }
+    async fn assert_quiet(&mut self) {
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), self.0.next())
+                .await
+                .is_err(),
+            "unexpected room traffic/history"
+        );
+    }
 }
-async fn peer(addr:SocketAddr,f:&Fixture)->WsPeer{WsPeer::connect(addr,f.client_tls.clone(),"/ws",Some(PROTOCOL)).await.unwrap()}
-fn packet(timestamp:i64)->Bytes{let mut v=vec![1];v.extend_from_slice(&timestamp.to_be_bytes());v.into()}
+async fn peer(addr: SocketAddr, f: &Fixture) -> WsPeer {
+    WsPeer::connect(addr, f.client_tls.clone(), "/ws", Some(PROTOCOL))
+        .await
+        .unwrap()
+}
+fn packet(timestamp: i64) -> Bytes {
+    let mut v = vec![1];
+    v.extend_from_slice(&timestamp.to_be_bytes());
+    v.into()
+}
 #[tokio::test]
 async fn share_is_transient_and_commands_are_room_local() {
-    let f=Fixture::new();let s=TestServer::spawn(f.config()).await;
-    let mut a=peer(s.addr,&f).await;let mut b=peer(s.addr,&f).await;let mut outside=peer(s.addr,&f).await;
-    a.join("music").await;assert_eq!(b.join("MUSIC").await["member_count"],2);a.recv_members(2).await;outside.join("other").await;
-    let shared=Bytes::from_static(b"\x03\x00\x05a.midMThdopaque");a.send_binary(shared.clone()).await;
-    assert_eq!(b.recv_binary().await,shared);let ack=a.recv_text().await;assert_eq!(ack["type"],"share_accepted");assert_eq!(ack["recipient_count"],1);outside.assert_quiet().await;
-    a.send_binary(packet(i64::MAX)).await;assert_eq!(a.recv_binary().await,packet(i64::MAX));assert_eq!(b.recv_binary().await,packet(i64::MAX));
-    b.leave().await;a.recv_members(1).await;b.join("other").await;outside.recv_members(2).await;
-    a.send_binary(Bytes::from_static(b"\x02")).await;a.recv_binary().await;b.assert_quiet().await;
-    b.leave().await;outside.recv_members(1).await;b.join("music").await;a.recv_members(2).await;b.assert_quiet().await;
-    a.close().await;b.recv_members(1).await;b.send_binary(Bytes::from_static(b"\x02")).await;assert_eq!(b.recv_binary().await.as_ref(),b"\x02");s.shutdown().await;
+    let f = Fixture::new();
+    let s = TestServer::spawn(f.config()).await;
+    let mut a = peer(s.addr, &f).await;
+    let mut b = peer(s.addr, &f).await;
+    let mut outside = peer(s.addr, &f).await;
+    a.join("music").await;
+    assert_eq!(b.join("MUSIC").await["member_count"], 2);
+    a.recv_members(2).await;
+    outside.join("other").await;
+    let shared = Bytes::from_static(b"\x03\x00\x05a.midMThdopaque");
+    a.send_binary(shared.clone()).await;
+    assert_eq!(b.recv_binary().await, shared);
+    let ack = a.recv_text().await;
+    assert_eq!(ack["type"], "share_accepted");
+    assert_eq!(ack["recipient_count"], 1);
+    outside.assert_quiet().await;
+    a.send_binary(packet(i64::MAX)).await;
+    assert_eq!(a.recv_binary().await, packet(i64::MAX));
+    assert_eq!(b.recv_binary().await, packet(i64::MAX));
+    b.leave().await;
+    a.recv_members(1).await;
+    b.join("other").await;
+    outside.recv_members(2).await;
+    a.send_binary(Bytes::from_static(b"\x02")).await;
+    a.recv_binary().await;
+    b.assert_quiet().await;
+    b.leave().await;
+    outside.recv_members(1).await;
+    b.join("music").await;
+    a.recv_members(2).await;
+    b.assert_quiet().await;
+    a.close().await;
+    b.recv_members(1).await;
+    b.send_binary(Bytes::from_static(b"\x02")).await;
+    assert_eq!(b.recv_binary().await.as_ref(), b"\x02");
+    s.shutdown().await;
 }
 #[tokio::test]
 async fn timestamps_are_transparent_and_unicode_fits_minimum_queue() {
-    let f=Fixture::new();let mut c=f.config();c.limits.max_midi_bytes=32;c.limits.outbound_queue_bytes=302;
-    let s=TestServer::spawn(c).await;let mut p=peer(s.addr,&f).await;let room="🎵".repeat(64);let joined=p.join(&room).await;
-    assert_eq!(joined["room"],room);assert_eq!(joined["member_count"],1);
-    for t in [i64::MIN,-1,0,i64::MAX]{p.send_binary(packet(t)).await;assert_eq!(p.recv_binary().await,packet(t));}
-    p.close().await;s.shutdown().await;
+    let f = Fixture::new();
+    let mut c = f.config();
+    c.limits.max_midi_bytes = 32;
+    c.limits.outbound_queue_bytes = 302;
+    let s = TestServer::spawn(c).await;
+    let mut p = peer(s.addr, &f).await;
+    let room = "🎵".repeat(64);
+    let joined = p.join(&room).await;
+    assert_eq!(joined["room"], room);
+    assert_eq!(joined["member_count"], 1);
+    for t in [i64::MIN, -1, 0, i64::MAX] {
+        p.send_binary(packet(t)).await;
+        assert_eq!(p.recv_binary().await, packet(t));
+    }
+    p.close().await;
+    s.shutdown().await;
 }
 #[tokio::test]
 async fn concurrent_senders_have_identical_order_at_healthy_observers() {
-    let f=Fixture::new();let s=TestServer::spawn(f.config()).await;let mut peers=Vec::new();
-    for i in 0..4 {let mut p=peer(s.addr,&f).await;p.join("order").await;for old in &mut peers{WsPeer::recv_members(old,i+1).await;}peers.push(p);}
-    let mut d=peers.pop().unwrap();let mut c=peers.pop().unwrap();let mut b=peers.pop().unwrap();let mut a=peers.pop().unwrap();
-    let left=tokio::spawn(async move{for t in 0..8{a.send_binary(packet(t)).await;}a});
-    let right=tokio::spawn(async move{for t in 100..108{b.send_binary(packet(t)).await;}b});
-    let mut seen=Vec::new();for _ in 0..16{let one=c.recv_binary().await;assert_eq!(d.recv_binary().await,one);seen.push(one);}
-    for t in (0..8).chain(100..108){assert!(seen.contains(&packet(t)));}
-    let _a=left.await.unwrap();let _b=right.await.unwrap();s.shutdown().await;
+    let f = Fixture::new();
+    let s = TestServer::spawn(f.config()).await;
+    let mut peers = Vec::new();
+    for i in 0..4 {
+        let mut p = peer(s.addr, &f).await;
+        p.join("order").await;
+        for old in &mut peers {
+            WsPeer::recv_members(old, i + 1).await;
+        }
+        peers.push(p);
+    }
+    let mut d = peers.pop().unwrap();
+    let mut c = peers.pop().unwrap();
+    let mut b = peers.pop().unwrap();
+    let mut a = peers.pop().unwrap();
+    let left = tokio::spawn(async move {
+        for t in 0..8 {
+            a.send_binary(packet(t)).await;
+        }
+        a
+    });
+    let right = tokio::spawn(async move {
+        for t in 100..108 {
+            b.send_binary(packet(t)).await;
+        }
+        b
+    });
+    let mut seen = Vec::new();
+    for _ in 0..16 {
+        let one = c.recv_binary().await;
+        assert_eq!(d.recv_binary().await, one);
+        seen.push(one);
+    }
+    for t in (0..8).chain(100..108) {
+        assert!(seen.contains(&packet(t)));
+    }
+    let _a = left.await.unwrap();
+    let _b = right.await.unwrap();
+    s.shutdown().await;
 }
 #[tokio::test]
 async fn non_reader_is_evicted_without_blocking_healthy_file_recipients() {
-    let f=Fixture::new();let mut cfg=f.config();cfg.limits.outbound_queue_messages=2;cfg.limits.outbound_queue_bytes=9*1024*1024;cfg.limits.midi_burst=20;cfg.limits.midi_messages_per_5_seconds=20;
-    let s=TestServer::spawn(cfg).await;let mut a=peer(s.addr,&f).await;let mut b=peer(s.addr,&f).await;let mut slow=peer(s.addr,&f).await;
-    a.join("slow").await;b.join("slow").await;a.recv_members(2).await;slow.join("slow").await;a.recv_members(3).await;b.recv_members(3).await;
-    let mut v=Vec::with_capacity(4*1024*1024+4);v.extend_from_slice(b"\x03\x00\x01a");v.resize(4*1024*1024+4,7);let file=Bytes::from(v);let mut evicted=false;
-    for _ in 0..12 {a.send_binary(file.clone()).await;let ack=a.recv_text().await;assert_eq!(ack["type"],"share_accepted");assert_eq!(b.recv_binary().await,file);
-        if ack["recipient_count"]==1{a.recv_members(2).await;b.recv_members(2).await;evicted=true;break;}assert_eq!(ack["recipient_count"],2);}
-    assert!(evicted,"bounded non-reader queue never evicted");a.send_binary(Bytes::from_static(b"\x02")).await;assert_eq!(a.recv_binary().await.as_ref(),b"\x02");assert_eq!(b.recv_binary().await.as_ref(),b"\x02");s.shutdown().await;
+    let f = Fixture::new();
+    let mut cfg = f.config();
+    cfg.limits.outbound_queue_messages = 2;
+    cfg.limits.outbound_queue_bytes = 9 * 1024 * 1024;
+    cfg.limits.midi_burst = 20;
+    cfg.limits.midi_messages_per_5_seconds = 20;
+    let s = TestServer::spawn(cfg).await;
+    let mut a = peer(s.addr, &f).await;
+    let mut b = peer(s.addr, &f).await;
+    let mut slow = peer(s.addr, &f).await;
+    a.join("slow").await;
+    b.join("slow").await;
+    a.recv_members(2).await;
+    slow.join("slow").await;
+    a.recv_members(3).await;
+    b.recv_members(3).await;
+    let mut v = Vec::with_capacity(4 * 1024 * 1024 + 4);
+    v.extend_from_slice(b"\x03\x00\x01a");
+    v.resize(4 * 1024 * 1024 + 4, 7);
+    let file = Bytes::from(v);
+    let mut evicted = false;
+    for _ in 0..12 {
+        a.send_binary(file.clone()).await;
+        let ack = a.recv_text().await;
+        assert_eq!(ack["type"], "share_accepted");
+        assert_eq!(b.recv_binary().await, file);
+        if ack["recipient_count"] == 1 {
+            a.recv_members(2).await;
+            b.recv_members(2).await;
+            evicted = true;
+            break;
+        }
+        assert_eq!(ack["recipient_count"], 2);
+    }
+    assert!(evicted, "bounded non-reader queue never evicted");
+    a.send_binary(Bytes::from_static(b"\x02")).await;
+    assert_eq!(a.recv_binary().await.as_ref(), b"\x02");
+    assert_eq!(b.recv_binary().await.as_ref(), b"\x02");
+    s.shutdown().await;
 }
 #[tokio::test]
 async fn handshake_and_per_ip_caps_release_expired_slots() {
-    let f=Fixture::new();for per_ip in [1,2]{let mut c=f.config();c.limits.max_connections=2;c.limits.max_connections_per_ip=per_ip;c.limits.max_members_per_room=2;c.timeouts.handshake=Duration::from_secs(1);
-        let s=TestServer::spawn(c).await;let mut held=Vec::new();for _ in 0..per_ip{held.push(TcpStream::connect(s.addr).await.unwrap());}
-        assert!(WsPeer::connect(s.addr,f.client_tls.clone(),"/ws",Some(PROTOCOL)).await.is_err(),"accepted above admission cap");
-        for mut tcp in held{assert!(tokio::time::timeout(Duration::from_secs(3),tcp.read_u8()).await.unwrap().is_err());}
-        let mut replacement=peer(s.addr,&f).await;replacement.join("replacement").await;replacement.close().await;s.shutdown().await;}
+    let f = Fixture::new();
+    for per_ip in [1, 2] {
+        let mut c = f.config();
+        c.limits.max_connections = 2;
+        c.limits.max_connections_per_ip = per_ip;
+        c.limits.max_members_per_room = 2;
+        c.timeouts.handshake = Duration::from_secs(1);
+        let s = TestServer::spawn(c).await;
+        let mut held = Vec::new();
+        for _ in 0..per_ip {
+            held.push(TcpStream::connect(s.addr).await.unwrap());
+        }
+        assert!(
+            WsPeer::connect(s.addr, f.client_tls.clone(), "/ws", Some(PROTOCOL))
+                .await
+                .is_err(),
+            "accepted above admission cap"
+        );
+        for mut tcp in held {
+            assert!(
+                tokio::time::timeout(Duration::from_secs(3), tcp.read_u8())
+                    .await
+                    .unwrap()
+                    .is_err()
+            );
+        }
+        let mut replacement = peer(s.addr, &f).await;
+        replacement.join("replacement").await;
+        replacement.close().await;
+        s.shutdown().await;
+    }
 }
 #[tokio::test]
 async fn failed_upgrade_close_eof_and_heartbeat_release_slots_and_membership() {
-    let f=Fixture::new();let mut cfg=f.config();cfg.limits.max_connections=2;cfg.limits.max_connections_per_ip=2;cfg.limits.max_members_per_room=2;cfg.timeouts.heartbeat_interval=Duration::from_secs(1);cfg.timeouts.heartbeat_timeout=Duration::from_secs(2);
-    let s=TestServer::spawn(cfg).await;assert!(WsPeer::connect(s.addr,f.client_tls.clone(),"/bad",Some(PROTOCOL)).await.is_err());
-    let mut anchor=peer(s.addr,&f).await;anchor.join("lifecycle").await;
-    let mut a=peer(s.addr,&f).await;a.join("lifecycle").await;anchor.recv_members(2).await;a.close().await;anchor.recv_members(1).await;
-    let mut b=peer(s.addr,&f).await;b.join("lifecycle").await;anchor.recv_members(2).await;drop(b);anchor.recv_members(1).await;
-    let mut silent=peer(s.addr,&f).await;silent.join("lifecycle").await;anchor.recv_members(2).await;
-    anchor.recv_members(1).await;let mut replacement=peer(s.addr,&f).await;assert_eq!(replacement.join("lifecycle").await["member_count"],2);anchor.recv_members(2).await;s.shutdown().await;
+    let f = Fixture::new();
+    let mut cfg = f.config();
+    cfg.limits.max_connections = 2;
+    cfg.limits.max_connections_per_ip = 2;
+    cfg.limits.max_members_per_room = 2;
+    cfg.timeouts.heartbeat_interval = Duration::from_secs(1);
+    cfg.timeouts.heartbeat_timeout = Duration::from_secs(2);
+    let s = TestServer::spawn(cfg).await;
+    assert!(
+        WsPeer::connect(s.addr, f.client_tls.clone(), "/bad", Some(PROTOCOL))
+            .await
+            .is_err()
+    );
+    let mut anchor = peer(s.addr, &f).await;
+    anchor.join("lifecycle").await;
+    let mut a = peer(s.addr, &f).await;
+    a.join("lifecycle").await;
+    anchor.recv_members(2).await;
+    a.close().await;
+    anchor.recv_members(1).await;
+    let mut b = peer(s.addr, &f).await;
+    b.join("lifecycle").await;
+    anchor.recv_members(2).await;
+    drop(b);
+    anchor.recv_members(1).await;
+    let mut silent = peer(s.addr, &f).await;
+    silent.join("lifecycle").await;
+    anchor.recv_members(2).await;
+    anchor.recv_members(1).await;
+    let mut replacement = peer(s.addr, &f).await;
+    assert_eq!(replacement.join("lifecycle").await["member_count"], 2);
+    anchor.recv_members(2).await;
+    s.shutdown().await;
 }
 #[tokio::test]
 async fn distinct_rooms_have_no_separate_cap_and_leave_restarts_deadline() {
-    let f=Fixture::new();let mut cfg=f.config();cfg.limits.max_connections=8;cfg.limits.max_connections_per_ip=8;cfg.limits.max_members_per_room=8;cfg.timeouts.join=Duration::from_secs(1);
-    let s=TestServer::spawn(cfg).await;let mut peers=Vec::new();for i in 0..8{let mut p=peer(s.addr,&f).await;assert_eq!(p.join(&format!("room-{i}")).await["member_count"],1);peers.push(p);}
-    let mut p=peers.pop().unwrap();p.leave().await;p.send_text(r#"{"type":"leave"}"#).await;assert_eq!(p.recv_text().await["code"],"not_joined");assert_eq!(p.close_code().await,1008);s.shutdown().await;
+    let f = Fixture::new();
+    let mut cfg = f.config();
+    cfg.limits.max_connections = 8;
+    cfg.limits.max_connections_per_ip = 8;
+    cfg.limits.max_members_per_room = 8;
+    cfg.timeouts.join = Duration::from_secs(1);
+    let s = TestServer::spawn(cfg).await;
+    let mut peers = Vec::new();
+    for i in 0..8 {
+        let mut p = peer(s.addr, &f).await;
+        assert_eq!(p.join(&format!("room-{i}")).await["member_count"], 1);
+        peers.push(p);
+    }
+    let mut p = peers.pop().unwrap();
+    p.leave().await;
+    p.send_text(r#"{"type":"leave"}"#).await;
+    assert_eq!(p.recv_text().await["code"], "not_joined");
+    assert_eq!(p.close_code().await, 1008);
+    s.shutdown().await;
 }
 #[tokio::test]
 async fn sender_disappearance_and_server_abort_do_not_leave_live_tasks() {
-    let f=Fixture::new();let cfg=Arc::new(f.config().validate().unwrap());let tls=load_tls(&cfg.config.tls_cert_chain_path,&cfg.config.tls_private_key_path).unwrap();
-    let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();let(tx,rx)=watch::channel(false);drop(tx);
-    tokio::time::timeout(Duration::from_secs(2),serve(listener,cfg.clone(),tls.clone(),rx)).await.expect("closed shutdown sender ignored").unwrap();
-    let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();let addr=listener.local_addr().unwrap();let(_tx,rx)=watch::channel(false);
-    let job=tokio::spawn(serve(listener,cfg,tls,rx));let mut p=peer(addr,&f).await;p.join("abort").await;job.abort();assert!(job.await.unwrap_err().is_cancelled());
-    let result=tokio::time::timeout(Duration::from_secs(3),p.0.next()).await.unwrap();assert!(result.is_none()||matches!(result,Some(Err(_))));let _rebound=TcpListener::bind(addr).await.unwrap();
+    let f = Fixture::new();
+    let cfg = Arc::new(f.config().validate().unwrap());
+    let tls = load_tls(
+        &cfg.config.tls_cert_chain_path,
+        &cfg.config.tls_private_key_path,
+    )
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (tx, rx) = watch::channel(false);
+    drop(tx);
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        serve(listener, cfg.clone(), tls.clone(), rx),
+    )
+    .await
+    .expect("closed shutdown sender ignored")
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (_tx, rx) = watch::channel(false);
+    let job = tokio::spawn(serve(listener, cfg, tls, rx));
+    let mut p = peer(addr, &f).await;
+    p.join("abort").await;
+    job.abort();
+    assert!(job.await.unwrap_err().is_cancelled());
+    let result = tokio::time::timeout(Duration::from_secs(3), p.0.next())
+        .await
+        .unwrap();
+    assert!(result.is_none() || matches!(result, Some(Err(_))));
+    let _rebound = TcpListener::bind(addr).await.unwrap();
 }
-fn config_text(f:&Fixture,addr:SocketAddr)->String {format!("listen_addr = \"{addr}\"\ntls_cert_chain_path = {:?}\ntls_private_key_path = {:?}\n",f.dir.path().join("cert.pem"),f.dir.path().join("key.pem"))}
-struct ProcessServer{addr:SocketAddr,child:Child,logs:JoinHandle<String>}
-impl ProcessServer{
-    async fn spawn(path:&Path)->Self{
-        let mut child=Command::new(env!("CARGO_BIN_EXE_omni-game-midi-relay")).arg("--config").arg(path).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).kill_on_drop(true).spawn().unwrap();
-        let mut lines=BufReader::new(child.stderr.take().unwrap()).lines();let first=tokio::time::timeout(Duration::from_secs(5),lines.next_line()).await.unwrap().unwrap().expect("no listener event");
-        let port:u16=first.strip_prefix("event=listening port=").expect("unexpected startup event").parse().unwrap();
-        let logs=tokio::spawn(async move{let mut log=first;while let Some(line)=lines.next_line().await.unwrap(){log.push('\n');log.push_str(&line);}log});
-        Self{addr:([127,0,0,1],port).into(),child,logs}
+fn config_text(f: &Fixture, addr: SocketAddr) -> String {
+    format!(
+        "listen_addr = \"{addr}\"\ntls_cert_chain_path = {:?}\ntls_private_key_path = {:?}\n",
+        f.dir.path().join("cert.pem"),
+        f.dir.path().join("key.pem")
+    )
+}
+struct ProcessServer {
+    addr: SocketAddr,
+    child: Child,
+    logs: JoinHandle<String>,
+}
+impl ProcessServer {
+    async fn spawn(path: &Path) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_omni-game-midi-relay"))
+            .arg("--config")
+            .arg(path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+        let first = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .expect("no listener event");
+        let port: u16 = first
+            .strip_prefix("event=listening port=")
+            .expect("unexpected startup event")
+            .parse()
+            .unwrap();
+        let logs = tokio::spawn(async move {
+            let mut log = first;
+            while let Some(line) = lines.next_line().await.unwrap() {
+                log.push('\n');
+                log.push_str(&line);
+            }
+            log
+        });
+        Self {
+            addr: ([127, 0, 0, 1], port).into(),
+            child,
+            logs,
+        }
     }
-    async fn wait(mut self)->(std::process::ExitStatus,String){let status=tokio::time::timeout(Duration::from_secs(8),self.child.wait()).await.unwrap().unwrap();let logs=tokio::time::timeout(Duration::from_secs(2),self.logs).await.unwrap().unwrap();(status,logs)}
+    async fn wait(mut self) -> (std::process::ExitStatus, String) {
+        let status = tokio::time::timeout(Duration::from_secs(8), self.child.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        let logs = tokio::time::timeout(Duration::from_secs(2), self.logs)
+            .await
+            .unwrap()
+            .unwrap();
+        (status, logs)
+    }
     #[cfg(unix)]
-    async fn stop(self)->String{assert!(Command::new("kill").arg("-TERM").arg(self.child.id().unwrap().to_string()).status().await.unwrap().success());let(status,log)=self.wait().await;assert!(status.success());log}
+    async fn stop(self) -> String {
+        assert!(
+            Command::new("kill")
+                .arg("-TERM")
+                .arg(self.child.id().unwrap().to_string())
+                .status()
+                .await
+                .unwrap()
+                .success()
+        );
+        let (status, log) = self.wait().await;
+        assert!(status.success());
+        log
+    }
 }
 #[tokio::test]
 async fn bad_cli_config_tls_and_bind_are_failed_process_starts() {
-    let f=Fixture::new();let other=Fixture::new();let path=f.dir.path().join("config.toml");
-    let held=TcpListener::bind("127.0.0.1:0").await.unwrap();let occupied=held.local_addr().unwrap();
-    for text in ["max_connections =".to_owned(),config_text(&f,"127.0.0.1:0".parse().unwrap())+"max_rooms = 1\n",config_text(&f,occupied),format!("listen_addr='127.0.0.1:0'\ntls_cert_chain_path={:?}\ntls_private_key_path={:?}\n",f.dir.path().join("missing.pem"),f.dir.path().join("key.pem")),format!("listen_addr='127.0.0.1:0'\ntls_cert_chain_path={:?}\ntls_private_key_path={:?}\n",f.dir.path().join("cert.pem"),other.dir.path().join("key.pem"))] {
-        std::fs::write(&path,text).unwrap();let out=tokio::time::timeout(Duration::from_secs(5),Command::new(env!("CARGO_BIN_EXE_omni-game-midi-relay")).arg("--config").arg(&path).kill_on_drop(true).output()).await.unwrap().unwrap();assert!(!out.status.success());assert!(!String::from_utf8_lossy(&out.stderr).contains("event=listening"));
+    let f = Fixture::new();
+    let other = Fixture::new();
+    let path = f.dir.path().join("config.toml");
+    let held = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let occupied = held.local_addr().unwrap();
+    for text in [
+        "max_connections =".to_owned(),
+        config_text(&f, "127.0.0.1:0".parse().unwrap()) + "max_rooms = 1\n",
+        config_text(&f, occupied),
+        format!(
+            "listen_addr='127.0.0.1:0'\ntls_cert_chain_path={:?}\ntls_private_key_path={:?}\n",
+            f.dir.path().join("missing.pem"),
+            f.dir.path().join("key.pem")
+        ),
+        format!(
+            "listen_addr='127.0.0.1:0'\ntls_cert_chain_path={:?}\ntls_private_key_path={:?}\n",
+            f.dir.path().join("cert.pem"),
+            other.dir.path().join("key.pem")
+        ),
+    ] {
+        std::fs::write(&path, text).unwrap();
+        let out = tokio::time::timeout(
+            Duration::from_secs(5),
+            Command::new(env!("CARGO_BIN_EXE_omni-game-midi-relay"))
+                .arg("--config")
+                .arg(&path)
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(!out.status.success());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("event=listening"));
     }
-    for args in [vec!["--unknown"],vec!["--config"],vec!["--config","a","--config","b"],vec![]] {let out=Command::new(env!("CARGO_BIN_EXE_omni-game-midi-relay")).args(args).output().await.unwrap();assert!(!out.status.success());}
+    for args in [
+        vec!["--unknown"],
+        vec!["--config"],
+        vec!["--config", "a", "--config", "b"],
+        vec![],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_omni-game-midi-relay"))
+            .args(args)
+            .output()
+            .await
+            .unwrap();
+        assert!(!out.status.success());
+    }
 }
 #[cfg(unix)]
 #[tokio::test]
 async fn sigterm_restart_certificate_reload_and_log_privacy_are_real() {
-    let f=Fixture::new();let newer=Fixture::new();let path=f.dir.path().join("config.toml");std::fs::write(&path,config_text(&f,"127.0.0.1:0".parse().unwrap())).unwrap();
-    let process=ProcessServer::spawn(&path).await;let mut p=peer(process.addr,&f).await;
-    p.join("room-sensitive-7f8ad0").await;p.send_binary(Bytes::from_static(b"\x03\x00\x16file-sensitive-7f8.midPAYLOAD-sensitive-7f8" )).await;
-    assert_eq!(p.recv_text().await["type"],"share_accepted");
-    std::fs::copy(newer.dir.path().join("cert.pem"),f.dir.path().join("cert.pem")).unwrap();std::fs::copy(newer.dir.path().join("key.pem"),f.dir.path().join("key.pem")).unwrap();
-    assert!(WsPeer::connect(process.addr,newer.client_tls.clone(),"/ws",Some(PROTOCOL)).await.is_err());let mut old=peer(process.addr,&f).await;old.join("room-sensitive-7f8ad0").await;p.recv_members(2).await;
-    let stop=tokio::spawn(process.stop());assert_eq!(p.recv_text().await["code"],"server_shutdown");assert_eq!(p.close_code().await,1001);let log=stop.await.unwrap();
-    for marker in ["room-sensitive-7f8ad0","file-sensitive-7f8.mid","PAYLOAD-sensitive-7f8","127.0.0.1","PRIVATE KEY"]{assert!(!log.contains(marker),"private data in process log");}
-    let restarted=ProcessServer::spawn(&path).await;assert!(WsPeer::connect(restarted.addr,f.client_tls.clone(),"/ws",Some(PROTOCOL)).await.is_err());let mut p=peer(restarted.addr,&newer).await;assert_eq!(p.join("room-sensitive-7f8ad0").await["member_count"],1);p.assert_quiet().await;restarted.stop().await;
+    let f = Fixture::new();
+    let newer = Fixture::new();
+    let path = f.dir.path().join("config.toml");
+    std::fs::write(&path, config_text(&f, "127.0.0.1:0".parse().unwrap())).unwrap();
+    let process = ProcessServer::spawn(&path).await;
+    let mut p = peer(process.addr, &f).await;
+    p.join("room-sensitive-7f8ad0").await;
+    p.send_binary(Bytes::from_static(
+        b"\x03\x00\x16file-sensitive-7f8.midPAYLOAD-sensitive-7f8",
+    ))
+    .await;
+    assert_eq!(p.recv_text().await["type"], "share_accepted");
+    std::fs::copy(
+        newer.dir.path().join("cert.pem"),
+        f.dir.path().join("cert.pem"),
+    )
+    .unwrap();
+    std::fs::copy(
+        newer.dir.path().join("key.pem"),
+        f.dir.path().join("key.pem"),
+    )
+    .unwrap();
+    assert!(
+        WsPeer::connect(
+            process.addr,
+            newer.client_tls.clone(),
+            "/ws",
+            Some(PROTOCOL)
+        )
+        .await
+        .is_err()
+    );
+    let mut old = peer(process.addr, &f).await;
+    old.join("room-sensitive-7f8ad0").await;
+    p.recv_members(2).await;
+    let stop = tokio::spawn(process.stop());
+    assert_eq!(p.recv_text().await["code"], "server_shutdown");
+    assert_eq!(p.close_code().await, 1001);
+    let log = stop.await.unwrap();
+    for marker in [
+        "room-sensitive-7f8ad0",
+        "file-sensitive-7f8.mid",
+        "PAYLOAD-sensitive-7f8",
+        "127.0.0.1",
+        "PRIVATE KEY",
+    ] {
+        assert!(!log.contains(marker), "private data in process log");
+    }
+    let restarted = ProcessServer::spawn(&path).await;
+    assert!(
+        WsPeer::connect(restarted.addr, f.client_tls.clone(), "/ws", Some(PROTOCOL))
+            .await
+            .is_err()
+    );
+    let mut p = peer(restarted.addr, &newer).await;
+    assert_eq!(p.join("room-sensitive-7f8ad0").await["member_count"], 1);
+    p.assert_quiet().await;
+    restarted.stop().await;
 }

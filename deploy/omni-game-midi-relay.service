@@ -1,0 +1,22 @@
+[Unit]
+Description=Omni Game MIDI Relay
+After=network.target
+
+[Service]
+Type=simple
+User=omni-game-midi-relay
+Group=omni-game-midi-relay
+ExecStart=/usr/local/bin/omni-game-midi-relay --config /etc/omni-game-midi-relay/config.toml
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=7
+LimitNOFILE=4096
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

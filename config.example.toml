@@ -1,0 +1,22 @@
+# Use your existing operator-managed PEM files. Port 443 must be available.
+listen_addr = "0.0.0.0:443"
+tls_cert_chain_path = "/etc/omni-game-midi-relay/tls/fullchain.pem"
+tls_private_key_path = "/etc/omni-game-midi-relay/tls/privkey.pem"
+
+max_connections = 1024
+# CGNAT participants share this budget; tune it for the intended audience.
+max_connections_per_ip = 32
+max_members_per_room = 16
+max_text_bytes = 1024
+max_midi_bytes = 4194304
+outbound_queue_messages = 64
+outbound_queue_bytes = 8388608
+messages_per_second = 20
+message_burst = 40
+midi_messages_per_5_seconds = 1
+midi_burst = 2
+handshake_timeout_seconds = 10
+join_timeout_seconds = 30
+write_timeout_seconds = 15
+heartbeat_interval_seconds = 20
+heartbeat_timeout_seconds = 40
