@@ -174,6 +174,43 @@ fn certificate_key_mismatch_and_empty_pem_fail_startup() {
         .is_err()
     );
 }
+#[test]
+fn corrupt_pem_is_reported_without_echoing_its_text() {
+    use omni_game_midi_relay::tls::load_tls;
+    let f = Fixture::new();
+    let cert = f.config().tls_cert_chain_path;
+    let key = f.config().tls_private_key_path;
+    let message = |cert: &std::path::Path, key: &std::path::Path| match load_tls(cert, key) {
+        Err(error) => error.to_string(),
+        Ok(_) => panic!("accepted a corrupt PEM"),
+    };
+    // Recognisable text inside a well-formed PEM section whose body is not valid base64.
+    let corrupt = |label: &str| {
+        format!("-----BEGIN {label}-----\nSECRETMARKER-aaaa!!bbbb\n-----END {label}-----\n")
+    };
+    let bad_key = f.dir.path().join("bad-key.pem");
+    std::fs::write(&bad_key, corrupt("PRIVATE KEY")).unwrap();
+    assert_eq!(
+        message(&cert, &bad_key),
+        "tls_private_key_path: malformed PEM"
+    );
+    let bad_cert = f.dir.path().join("bad-cert.pem");
+    std::fs::write(&bad_cert, corrupt("CERTIFICATE")).unwrap();
+    assert_eq!(
+        message(&bad_cert, &key),
+        "tls_cert_chain_path: malformed PEM"
+    );
+    let no_pem = f.dir.path().join("no-pem.txt");
+    std::fs::write(&no_pem, "SECRETMARKER but no PEM section at all\n").unwrap();
+    assert_eq!(
+        message(&cert, &no_pem),
+        "tls_private_key_path: no PEM item found"
+    );
+    assert_eq!(
+        message(&no_pem, &key),
+        "tls_cert_chain_path: no certificate found"
+    );
+}
 #[tokio::test]
 async fn recoverable_errors_do_not_reset_join_deadline() {
     let f = Fixture::new();

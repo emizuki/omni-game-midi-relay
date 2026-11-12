@@ -135,7 +135,7 @@ TLS authenticates the server, not room participants. Room names are convenience 
 
 Runtime logging uses static event/error classes and the bound port. Raw room names, filenames, payloads, private-key material, and peer IPs are not logged. Abrupt loss, broken frames, and backpressure can prevent a clean JSON/Close response; membership/resource cleanup must not depend on one.
 
-Events are `listening`; `startup_failed` (above); `accept_failed os_error=N`; `session_closed reason=<error code>` when the relay ends a session by policy, including `server_shutdown`; `session_failed kind=<class>` for an I/O, handshake, or protocol failure; and `session_task_failed`. A peer that simply disconnects is not a failure, but every failed handshake is logged, so port scanners and TCP health checks appear as `session_failed kind=io`; rate-limit them at the log collector if that is noisy.
+Events are `listening`; `startup_failed` (above); `accept_failed os_error=N`; `session_closed reason=<error code>` when the relay ends a session by policy, including `server_shutdown`; `session_failed kind=<class>` for an I/O, WebSocket-library, or handshake failure; and `session_task_failed`. Closing a client for malformed WebSocket framing or invalid UTF-8 (close codes 1002/1007) is not logged. A peer that simply disconnects is not a failure, but every failed handshake is logged, so port scanners and TCP health checks appear as `session_failed kind=io`; rate-limit them at the log collector if that is noisy.
 
 ## Verification and release gates
 

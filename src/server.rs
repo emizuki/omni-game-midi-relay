@@ -31,7 +31,8 @@ fn log_session_result(done: Option<Result<Result<(), SessionError>, tokio::task:
     }
 }
 /// Pause after a failed accept. Resource errors such as descriptor exhaustion last until some
-/// connection closes, so retrying at once would spin; the pending connection stays queued.
+/// connection closes, so retrying at once would spin (on Linux the failed connection stays queued
+/// and the listener stays ready).
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_secs(1);
 pub async fn serve(
     listener: tokio::net::TcpListener,

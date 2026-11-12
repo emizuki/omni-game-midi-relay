@@ -434,7 +434,7 @@ async fn bad_cli_config_tls_and_bind_are_failed_process_starts() {
             config_text(&f, "127.0.0.1:0".parse().unwrap()) + "outbound_queue_bytes = 1000\n",
             "outbound_queue_bytes",
         ),
-        (config_text(&f, occupied), "Address already in use"),
+        (config_text(&f, occupied), "kind=bind detail="),
         (
             chain_and_key(
                 &f.dir.path().join("missing.pem"),
@@ -747,7 +747,7 @@ async fn accept_errors_do_not_stop_the_relay() {
     .unwrap();
     let mut server = ProcessServer::spawn_with_fd_limit(&path, 40).await;
     let mut idle = Vec::new();
-    for _ in 0..50 {
+    for _ in 0..40 {
         // Once the relay has died the remaining connects are refused; the assertion below says so.
         if let Ok(tcp) = TcpStream::connect(server.addr).await {
             idle.push(tcp);
@@ -771,7 +771,13 @@ async fn accept_errors_do_not_stop_the_relay() {
     .expect("relay did not resume accepting after descriptors were released");
     peer.join("alive").await;
     let log = server.stop().await;
-    assert!(log.contains("event=accept_failed"), "{log}");
+    let failures = log.matches("event=accept_failed").count();
+    // Paced by the one-second retry: exhaustion lasts a couple of seconds, so a few lines. An
+    // unpaced retry loop would log one per attempt, dozens in the same time.
+    assert!(
+        (1..=10).contains(&failures),
+        "{failures} accept failures\n{log}"
+    );
 }
 
 #[tokio::test]
