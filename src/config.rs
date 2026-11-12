@@ -2,7 +2,7 @@ use crate::protocol::{MIDI_ENVELOPE_MAX_BYTES, server_text_response_bound};
 use serde::Deserialize;
 use std::{
     net::SocketAddr,
-    path::{Path, PathBuf},
+    path::Path,
     time::{Duration, Instant},
 };
 #[derive(Debug, thiserror::Error)]
@@ -67,8 +67,6 @@ impl Default for Timeouts {
 #[derive(Clone, Debug)]
 pub struct Config {
     pub listen_addr: SocketAddr,
-    pub tls_cert_chain_path: PathBuf,
-    pub tls_private_key_path: PathBuf,
     pub limits: Limits,
     pub timeouts: Timeouts,
 }
@@ -82,8 +80,6 @@ pub struct ValidatedConfig {
 #[serde(deny_unknown_fields)]
 struct Raw {
     listen_addr: SocketAddr,
-    tls_cert_chain_path: PathBuf,
-    tls_private_key_path: PathBuf,
     max_connections: Option<usize>,
     max_connections_per_ip: Option<usize>,
     max_members_per_room: Option<usize>,
@@ -120,8 +116,6 @@ impl Config {
         let t = Timeouts::default();
         Ok(Self {
             listen_addr: r.listen_addr,
-            tls_cert_chain_path: r.tls_cert_chain_path,
-            tls_private_key_path: r.tls_private_key_path,
             limits: Limits {
                 max_connections: r.max_connections.unwrap_or(d.max_connections),
                 max_connections_per_ip: r
@@ -207,12 +201,6 @@ impl Config {
         }
         if self.timeouts.heartbeat_timeout <= self.timeouts.heartbeat_interval {
             return Err(ConfigError::InvalidField("heartbeat_timeout_seconds"));
-        }
-        if self.tls_cert_chain_path.as_os_str().is_empty() {
-            return Err(ConfigError::InvalidField("tls_cert_chain_path"));
-        }
-        if self.tls_private_key_path.as_os_str().is_empty() {
-            return Err(ConfigError::InvalidField("tls_private_key_path"));
         }
         let max_binary_bytes = MIDI_ENVELOPE_MAX_BYTES
             .checked_add(self.limits.max_midi_bytes)

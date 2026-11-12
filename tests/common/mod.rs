@@ -4,7 +4,6 @@ use futures_util::{SinkExt, StreamExt};
 use omni_game_midi_relay::{
     config::{Config, Limits, Timeouts},
     server::serve,
-    tls::load_tls,
 };
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
@@ -12,7 +11,6 @@ use tokio::{
     sync::watch,
     task::JoinHandle,
 };
-use tokio_rustls::{TlsConnector, client::TlsStream};
 use tokio_tungstenite::{
     WebSocketStream, client_async,
     tungstenite::{Message, client::IntoClientRequest},
@@ -21,34 +19,16 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub const PROTOCOL: &str = "omni-game-midi-relay.v1";
 pub struct Fixture {
     pub dir: tempfile::TempDir,
-    pub client_tls: Arc<rustls::ClientConfig>,
 }
 impl Fixture {
     pub fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let rcgen::CertifiedKey { cert, signing_key } =
-            rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
-        std::fs::write(dir.path().join("cert.pem"), cert.pem()).unwrap();
-        std::fs::write(dir.path().join("key.pem"), signing_key.serialize_pem()).unwrap();
-        let mut roots = rustls::RootCertStore::empty();
-        roots.add(cert.der().clone()).unwrap();
-        let client = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
         Self {
-            dir,
-            client_tls: Arc::new(client),
+            dir: tempfile::tempdir().unwrap(),
         }
     }
     pub fn config(&self) -> Config {
         Config {
             listen_addr: "127.0.0.1:0".parse().unwrap(),
-            tls_cert_chain_path: self.dir.path().join("cert.pem"),
-            tls_private_key_path: self.dir.path().join("key.pem"),
             limits: Limits::default(),
             timeouts: Timeouts::default(),
         }
@@ -62,16 +42,11 @@ pub struct TestServer {
 impl TestServer {
     pub async fn spawn(cfg: Config) -> Self {
         let cfg = Arc::new(cfg.validate().unwrap());
-        let tls = load_tls(
-            &cfg.config.tls_cert_chain_path,
-            &cfg.config.tls_private_key_path,
-        )
-        .unwrap();
         let listener = TcpListener::bind(cfg.config.listen_addr).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (stop, shutdown) = watch::channel(false);
         let job = tokio::spawn(async move {
-            serve(listener, cfg, tls, shutdown).await;
+            serve(listener, cfg, shutdown).await;
         });
         Self { addr, stop, job }
     }
@@ -83,52 +58,43 @@ impl TestServer {
             .unwrap();
     }
 }
-pub struct WsPeer(pub WebSocketStream<TlsStream<TcpStream>>);
+pub struct WsPeer(pub WebSocketStream<TcpStream>);
 impl WsPeer {
     pub async fn connect(
         addr: SocketAddr,
-        client: Arc<rustls::ClientConfig>,
         path: &str,
         protocol: Option<&str>,
     ) -> Result<Self, BoxError> {
         tokio::time::timeout(Duration::from_secs(5), async {
             let tcp = TcpStream::connect(addr).await?;
-            Self::upgrade(tcp, addr, client, path, protocol).await
+            Self::upgrade(tcp, addr, path, protocol).await
         })
         .await?
     }
     /// A client whose small receive window fills quickly, so the relay's writes to it block
     /// once it stops reading.
-    pub async fn connect_with_recv_buffer(
-        addr: SocketAddr,
-        client: Arc<rustls::ClientConfig>,
-        bytes: u32,
-    ) -> Result<Self, BoxError> {
+    pub async fn connect_with_recv_buffer(addr: SocketAddr, bytes: u32) -> Result<Self, BoxError> {
         tokio::time::timeout(Duration::from_secs(5), async {
             let socket = tokio::net::TcpSocket::new_v4()?;
             socket.set_recv_buffer_size(bytes)?;
             let tcp = socket.connect(addr).await?;
-            Self::upgrade(tcp, addr, client, "/ws", Some(PROTOCOL)).await
+            Self::upgrade(tcp, addr, "/ws", Some(PROTOCOL)).await
         })
         .await?
     }
     async fn upgrade(
         tcp: TcpStream,
         addr: SocketAddr,
-        client: Arc<rustls::ClientConfig>,
         path: &str,
         protocol: Option<&str>,
     ) -> Result<Self, BoxError> {
-        let tls = TlsConnector::from(client)
-            .connect(rustls::pki_types::ServerName::try_from("localhost")?, tcp)
-            .await?;
-        let mut request = format!("wss://localhost:{}{path}", addr.port()).into_client_request()?;
+        let mut request = format!("ws://localhost:{}{path}", addr.port()).into_client_request()?;
         if let Some(p) = protocol {
             request
                 .headers_mut()
                 .insert("Sec-WebSocket-Protocol", p.parse()?);
         }
-        let (ws, _) = client_async(request, tls).await?;
+        let (ws, _) = client_async(request, tcp).await?;
         Ok(Self(ws))
     }
     pub async fn send_text(&mut self, s: &str) {

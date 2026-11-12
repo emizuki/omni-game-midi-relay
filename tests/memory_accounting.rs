@@ -23,7 +23,6 @@ use std::{
     time::Duration,
 };
 use tokio::{net::TcpListener, sync::watch};
-use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::Message;
 
 /// Counts live heap bytes; this test binary has no other global allocator concerns.
@@ -74,13 +73,6 @@ async fn queued_play_does_not_pin_the_senders_read_buffer() {
     cfg.limits.messages_per_second = 10_000;
     cfg.limits.message_burst = 10_000;
     let cfg = Arc::new(cfg.validate().unwrap());
-    let tls = TlsAcceptor::from(
-        omni_game_midi_relay::tls::load_tls(
-            &cfg.config.tls_cert_chain_path,
-            &cfg.config.tls_private_key_path,
-        )
-        .unwrap(),
-    );
     let rooms = Rooms::new(4);
     let admission = Admission::new(4, 4);
 
@@ -94,12 +86,7 @@ async fn queued_play_does_not_pin_the_senders_read_buffer() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (_stop, signal) = watch::channel(false);
-    let client = tokio::spawn(WsPeer::connect(
-        addr,
-        f.client_tls.clone(),
-        "/ws",
-        Some(PROTOCOL),
-    ));
+    let client = tokio::spawn(WsPeer::connect(addr, "/ws", Some(PROTOCOL)));
     let (stream, peer) = listener.accept().await.unwrap();
     let permit = admission.try_acquire(peer.ip()).unwrap();
     let _session = tokio::spawn(accept_and_run(
@@ -107,7 +94,6 @@ async fn queued_play_does_not_pin_the_senders_read_buffer() {
         permit,
         SessionContext {
             cfg: cfg.clone(),
-            tls: tls.clone(),
             rooms: rooms.clone(),
             shutdown: signal.clone(),
         },

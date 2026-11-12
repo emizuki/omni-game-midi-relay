@@ -1,7 +1,5 @@
-# Use your existing operator-managed PEM files. Port 443 must be available.
-listen_addr = "0.0.0.0:443"
-tls_cert_chain_path = "/etc/omni-game-midi-relay/tls/fullchain.pem"
-tls_private_key_path = "/etc/omni-game-midi-relay/tls/privkey.pem"
+# Plaintext WebSocket: keep this address private to the reverse proxy.
+listen_addr = "127.0.0.1:8080"
 
 max_connections = 1024
 # CGNAT participants share this budget; tune it for the intended audience.

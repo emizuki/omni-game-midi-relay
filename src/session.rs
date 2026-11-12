@@ -17,7 +17,6 @@ use tokio_tungstenite::{
 };
 pub struct SessionContext {
     pub cfg: Arc<ValidatedConfig>,
-    pub tls: tokio_rustls::TlsAcceptor,
     pub rooms: Arc<Rooms>,
     pub shutdown: watch::Receiver<bool>,
 }
@@ -205,10 +204,7 @@ pub async fn accept_and_run(
                 .checked_add(4096)
                 .ok_or(SessionError::InvalidBufferSize)?,
         );
-    let handshake = async {
-        let tls = c.tls.accept(stream).await?;
-        Ok::<_, SessionError>(accept_hdr_async_with_config(tls, Upgrade, Some(config)).await?)
-    };
+    let handshake = accept_hdr_async_with_config(stream, Upgrade, Some(config));
     let mut ws = tokio::select! {
         biased;
         _=shutdown(&mut c.shutdown)=>return Ok(()),

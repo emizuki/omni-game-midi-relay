@@ -37,13 +37,11 @@ const ACCEPT_RETRY_DELAY: Duration = Duration::from_secs(1);
 pub async fn serve(
     listener: tokio::net::TcpListener,
     cfg: Arc<ValidatedConfig>,
-    tls: Arc<rustls::ServerConfig>,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) {
     let limits = &cfg.config.limits;
     let admission = Admission::new(limits.max_connections, limits.max_connections_per_ip);
     let rooms = Rooms::new(limits.max_members_per_room);
-    let acceptor = tokio_rustls::TlsAcceptor::from(tls);
     let mut sessions = tokio::task::JoinSet::new();
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     loop {
@@ -88,7 +86,6 @@ pub async fn serve(
                 if let Some(permit) = admission.try_acquire(peer.ip()) {
                     let context = SessionContext {
                         cfg: cfg.clone(),
-                        tls: acceptor.clone(),
                         rooms: rooms.clone(),
                         shutdown: stop_rx.clone(),
                     };

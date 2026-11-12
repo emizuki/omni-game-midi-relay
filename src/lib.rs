@@ -5,4 +5,3 @@ pub mod resources;
 pub mod rooms;
 pub mod server;
 pub mod session;
-pub mod tls;

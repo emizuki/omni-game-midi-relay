@@ -1,6 +1,6 @@
 # Omni Game MIDI Relay
 
-A Rust WSS relay for in-game instrument players. Participants agree on a room name in-game; no invitation link, account, host role, or embedded credentials are required.
+A Rust WebSocket relay for in-game instrument players, intended to run behind a TLS-terminating reverse proxy. Participants agree on a room name in-game; no invitation link, account, host role, or embedded credentials are required.
 
 The server forwards client-authored play/stop/MIDI packets. Playback, Cloudflare NTP (`time.cloudflare.com`), scheduling, MIDI import, and game input belong to the player, not this service.
 
@@ -20,26 +20,26 @@ During development:
 cargo run --release -- --config /absolute/path/to/config.toml
 ```
 
-Copy [config.example.toml](config.example.toml) and set its listen address and existing PEM certificate chain/private-key paths. The relay terminates TLS itself through `tokio-rustls`; no Caddy or other reverse proxy is required. Port 443 must be free, or choose another port. A successful startup prints `event=listening port=N` to stderr. Invalid arguments/configuration/PEMs, a mismatched key, or a failed bind exit nonzero; there is no plaintext fallback.
+Copy [config.example.toml](config.example.toml) and set its listen address. The relay serves **plaintext WebSocket**; do not expose it to the public network. Put a reverse proxy such as Envoy in front to terminate TLS, allow WebSocket upgrades, and forward `/ws` to the relay. Keep the upstream connection on a trusted private network and configure proxy timeouts for long-lived connections.
 
-A failed startup prints `event=startup_failed kind=…` with a `detail="…"` that names the failing setting, certificate or key field, or OS error. PEM text is never echoed, so a corrupt key file is reported only as malformed.
+A successful startup prints `event=listening port=N` to stderr. Invalid arguments/configuration or a failed bind exit nonzero, with `event=startup_failed kind=…` and a `detail="…"` naming the error.
 
-Use a hostname covered by the certificate, such as one matching your existing wildcard. Keep normal certificate-chain and hostname verification enabled in clients. Paths are resolved against the process working directory, so use absolute paths for deployment. Files are loaded once at startup: restart after certificate renewal. Existing connections are not hot-reloaded.
+Clients should use a certificate-covered hostname and normal certificate-chain and hostname verification. The proxy, not the relay, manages certificate renewal.
 
 ## Docker
 
 The GitHub Actions workflow builds pull requests and publishes `ghcr.io/emizuki/omni-game-midi-relay:latest` on pushes to `main`; tags beginning with `v` are published under the same tag. Published images target `linux/amd64` and `linux/arm64`. Package visibility is managed in GitHub Packages.
 
-Copy `config.example.toml` into a directory with your PEM files. Set `listen_addr` to `0.0.0.0:8443` and the PEM paths to `/etc/omni-game-midi-relay/tls/fullchain.pem` and `/etc/omni-game-midi-relay/tls/privkey.pem`. The directory and files must be readable by container UID/GID `65532`; do not make the private key world-readable.
+Copy `config.example.toml` to a local file and set `listen_addr = "0.0.0.0:8080"` so the container can receive traffic. Bind the published port to loopback and point the host's reverse proxy at `127.0.0.1:8080`:
 
 ```sh
 docker run -d --name midi-relay --restart unless-stopped \
-  -p 443:8443 \
-  --mount type=bind,src=/absolute/path/to/config-directory,dst=/etc/omni-game-midi-relay,readonly \
+  -p 127.0.0.1:8080:8080 \
+  --mount type=bind,src=/absolute/path/to/config.toml,dst=/etc/omni-game-midi-relay/config.toml,readonly \
   ghcr.io/emizuki/omni-game-midi-relay:latest
 ```
 
-Mount the actual PEM files, not symlinks pointing outside the mounted directory. Restart the container after certificate renewal. For a local build, use `docker build -t midi-relay .` and substitute `midi-relay` for the image above.
+For a local build, use `docker build -t midi-relay .` and substitute `midi-relay` for the image above. The container runs as UID/GID `65532`; the configuration file must be readable by that user.
 
 ## Connection and protocol
 
@@ -69,11 +69,11 @@ The filename is 1–255 UTF-8 bytes; path separators, control/format characters,
 
 ## Configuration and operating limits
 
-The configuration is flat TOML. The three required fields are `listen_addr`, `tls_cert_chain_path`, and `tls_private_key_path`. Optional fields and their defaults are shown in the sample; unknown fields, zero/negative limits, incoherent bounds, impossible deadlines, and buffer arithmetic overflow are rejected. There is deliberately **no `max_rooms`**.
+The configuration is flat TOML. The only required field is `listen_addr`. Optional fields and their defaults are shown in the sample; unknown fields (including the former TLS fields), zero/negative limits, incoherent bounds, impossible deadlines, and buffer arithmetic overflow are rejected. There is deliberately **no `max_rooms`**.
 
 | Setting | Default | Scope |
 |---|---:|---|
-| `max_connections` | 1024 | All accepted TCP connections, including TLS/WS handshake, unjoined, joined, and closing |
+| `max_connections` | 1024 | All accepted TCP connections, including WebSocket handshake, unjoined, joined, and closing |
 | `max_connections_per_ip` | 32 | Same stages, per normalized peer IP |
 | `max_members_per_room` | 16 | Current joined members |
 | `max_text_bytes` | 1024 | Incoming assembled text |
@@ -84,7 +84,7 @@ The configuration is flat TOML. The three required fields are `listen_addr`, `tl
 | `message_burst` | 40 | Initial/capped application tokens |
 | `midi_messages_per_5_seconds` | 1 | Additional MIDI-token refill per five seconds |
 | `midi_burst` | 2 | Initial/capped additional MIDI tokens |
-| `handshake_timeout_seconds` | 10 | Combined TLS and WebSocket upgrade budget |
+| `handshake_timeout_seconds` | 10 | WebSocket upgrade budget |
 | `join_timeout_seconds` | 30 | Initially unjoined and after successful leave |
 | `write_timeout_seconds` | 15 | Maximum send/flush budget; earlier active join/Pong deadlines also apply |
 | `heartbeat_interval_seconds` | 20 | Server Ping interval; only one outstanding Ping |
@@ -92,13 +92,13 @@ The configuration is flat TOML. The three required fields are `listen_addr`, `tl
 
 Application messages spend the first token bucket; valid MIDI also spends the additional bucket after membership validation. Ping/Pong/Close control frames do not spend either application budget. Recoverable errors do not restart the unjoined deadline. Only a Pong matching the outstanding eight-byte Ping payload clears its deadline; unrelated traffic cannot keep a dead connection alive.
 
-Per-IP admission counts CGNAT users together. A large shared NAT can hit 32 even when the global budget has room; deliberately adjust that setting for your audience. IPv4-mapped IPv6 addresses share their IPv4 budget. Admission rejection closes the TCP socket before the TLS/WS upgrade, without an application response.
+Per-IP admission uses the TCP peer address, not forwarded headers. Behind a proxy, all clients may share the proxy's limit; configure `max_connections_per_ip` accordingly and enforce per-client limits at the proxy. Direct CGNAT users also share a limit. IPv4-mapped IPv6 addresses share their IPv4 budget. Admission rejection closes the TCP socket before the WebSocket upgrade.
 
 Outbound queues include the message currently being written. Room fanout never waits for a slow socket: overflow removes that member and requests disconnection, while healthy recipients continue. Application-level fanout clones shared byte storage, not a full MIDI buffer for every recipient. Failed/cancelled writes are terminal; an error or Close frame is best effort when the network/framing cannot carry it.
 
 Startup requires the byte queue to fit both the largest MIDI envelope and a conservative serialized server-text response bound, including Unicode and JSON escaping. Incoming text limits are not substituted for outbound response size.
 
-One WSS connection carries files and controls. A large transfer can delay subsequent play/stop, and TCP head-of-line blocking remains possible. Finish sharing before synchronized playback; there is no received/ready barrier. `1024` is an admission default, **not** a RAM/throughput/concurrent-upload capacity claim. TLS buffers and independently queued files still cost memory; measure the intended workload before advertising capacity.
+One WebSocket connection carries files and controls. A large transfer can delay subsequent play/stop, and TCP head-of-line blocking remains possible. Finish sharing before synchronized playback; there is no received/ready barrier. `1024` is an admission default, **not** a RAM/throughput/concurrent-upload capacity claim. Independently queued files still cost memory; measure the intended workload before advertising capacity.
 
 Buffers are not shrunk after a large transfer. A connection that has sent a maximum-size MIDI keeps about one `max_midi_bytes` read buffer for its lifetime, and every connection that received one keeps about one `max_midi_bytes` write buffer. Observed locally on macOS arm64 over loopback: after one 4 MiB share to 15 recipients the idle process was about 66 MiB larger. Budget RAM for the file sizes your players actually exchange, or lower `max_midi_bytes`.
 
@@ -123,32 +123,24 @@ sudo useradd --system --user-group --home-dir /nonexistent --shell /usr/sbin/nol
 sudo install -m 0755 target/release/omni-game-midi-relay /usr/local/bin/omni-game-midi-relay
 sudo install -d -m 0750 -o root -g omni-game-midi-relay /etc/omni-game-midi-relay
 sudo install -m 0640 -o root -g omni-game-midi-relay config.example.toml /etc/omni-game-midi-relay/config.toml
-# Edit that config to use your actual listen address and existing PEM paths.
+# Edit that config if the proxy needs a different private listen address.
 sudo install -m 0644 deploy/omni-game-midi-relay.service /etc/systemd/system/omni-game-midi-relay.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now omni-game-midi-relay
 sudo journalctl -u omni-game-midi-relay
 ```
 
-Grant the dedicated account read access to the existing chain/key and traversal access to their directories, including symlink targets. Use deliberate deployment permissions/ACLs (for example a dedicated readable group and key mode 0640); **never make the private key world-readable** or break permissions for other services sharing the wildcard certificate. There is no certificate issuance/copy/renewal mechanism in this repository.
-
-The unit grants only `CAP_NET_BIND_SERVICE` for port 443, uses a read-only system sandbox and `ProtectHome=true`, and raises `LimitNOFILE` to 4096 for sockets plus process overhead. PEMs under a protected home directory will not be readable: choose an operator-managed readable location or deliberately review the sandbox rather than silently disabling it. Check firewall/network access on the actual deployment.
+The unit uses a read-only system sandbox and `ProtectHome=true`, and raises `LimitNOFILE` to 4096 for sockets plus process overhead. Check firewall and proxy access on the actual deployment.
 
 Every admitted connection holds one file descriptor, so `LimitNOFILE` (or `ulimit -n` outside systemd) must exceed `max_connections` with a margin of at least 64 for the listener, signal handling, and open files; raise both together. If `accept()` fails anyway (descriptor or memory exhaustion), the relay logs `event=accept_failed os_error=N`, keeps every existing session, and retries after one second.
-
-Restart after replacing renewed PEMs:
-
-```sh
-sudo systemctl restart omni-game-midi-relay
-```
 
 SIGTERM/Ctrl-C stops accepting, removes memberships, and attempts `server_shutdown`/Close 1001 on usable joined/unjoined connections. There is a five-second process drain, then remaining tasks are aborted/joined; the example systemd stop budget is seven seconds. The service manager's `Restart=on-failure` handles process failures; the binary has no internal restart loop.
 
 ## Security and logs
 
-TLS authenticates the server, not room participants. Room names are convenience identifiers, not passwords/access control. Anyone who guesses a name can join, send commands, or submit a MIDI file. Limits reduce resource abuse, but do not provide identity, moderation, anti-cheat, guaranteed delivery, or perfect synchronization. No accounts, PINs, NATS/NKEYS, WebRTC/TURN, broker, database, or persisted room/file state are included.
+TLS at the proxy authenticates the server, not room participants. Room names are convenience identifiers, not passwords/access control. Anyone who guesses a name can join, send commands, or submit a MIDI file. Limits reduce resource abuse, but do not provide identity, moderation, anti-cheat, guaranteed delivery, or perfect synchronization. No accounts, PINs, NATS/NKEYS, WebRTC/TURN, broker, database, or persisted room/file state are included.
 
-Runtime logging uses static event/error classes and the bound port. Raw room names, filenames, payloads, private-key material, and peer IPs are not logged. Abrupt loss, broken frames, and backpressure can prevent a clean JSON/Close response; membership/resource cleanup must not depend on one.
+Runtime logging uses static event/error classes and the bound port. Raw room names, filenames, payloads, and peer IPs are not logged. Abrupt loss, broken frames, and backpressure can prevent a clean JSON/Close response; membership/resource cleanup must not depend on one.
 
 Events are `listening`; `startup_failed` (above); `accept_failed os_error=N`; `session_closed reason=<error code>` when the relay ends a session by policy, including `server_shutdown`; `session_failed kind=<class>` for an I/O, WebSocket-library, or handshake failure; and `session_task_failed`. Closing a client for malformed WebSocket framing or invalid UTF-8 (close codes 1002/1007) is not logged. A peer that simply disconnects is not a failure, but every failed handshake is logged, so port scanners and TCP health checks appear as `session_failed kind=io`; rate-limit them at the log collector if that is noisy.
 
@@ -161,9 +153,7 @@ cargo test --all-targets --locked
 cargo build --release --locked
 ```
 
-Permanent tests exercise protocol/resource boundaries, queue charges held during writes, live-heap accounting for queued packets, Unicode/strict JSON, concurrent ordering, actual TLS/WSS peers, non-reader eviction, lifecycle cleanup, accept failures at a descriptor limit, executable failure exits, SIGTERM, restart/certificate replacement, and actual log privacy.
-
-Observed locally on macOS arm64: the quality gates above passed, and the release binary handled three independent Python WSS clients with normal strict TLS verification against a throwaway CA. Room isolation, timestamp-transparent echo, stop echo, MIDI sender exclusion, leave/rejoin without history, and a local pending-start cancellation/positive-start probe passed. Removing cancellation made the negative probe fail; restoration passed. A fresh release-binary regression smoke also confirmed malformed non-leaf DER rejection before listening, trusted WSS with valid non-leaf certificates, object-valued operation rejection with Close 1008, valid join/play/stop echo, shutdown Close 1001, and log privacy. SIGTERM exited successfully. Temporary keys, clients, and services were not shipped.
+Permanent tests exercise protocol/resource boundaries, queue charges held during writes, live-heap accounting for queued packets, Unicode/strict JSON, concurrent ordering, WebSocket peers, non-reader eviction, lifecycle cleanup, accept failures at a descriptor limit, executable failure exits, SIGTERM, restart, and log privacy.
 
 Local smoke is not public-network or game-input certification. Before release:
 

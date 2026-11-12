@@ -1,4 +1,4 @@
-use omni_game_midi_relay::{config::ConfigError, tls::TlsError};
+use omni_game_midi_relay::config::ConfigError;
 use std::sync::Arc;
 use std::{path::PathBuf, process::ExitCode};
 const USAGE: &str = "Usage: omni-game-midi-relay --config PATH\n       omni-game-midi-relay --help";
@@ -26,7 +26,6 @@ fn arguments(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Cli, 
 enum StartupError {
     Usage,
     Config(ConfigError),
-    Tls(TlsError),
     Signal(std::io::Error),
     Bind(std::io::Error),
 }
@@ -35,18 +34,16 @@ impl StartupError {
         match self {
             Self::Usage => "usage",
             Self::Config(_) => "config",
-            Self::Tls(_) => "tls",
             Self::Signal(_) => "signal",
             Self::Bind(_) => "bind",
         }
     }
     /// Why startup failed: fixed texts, setting names, and OS error strings. A TOML error may
-    /// quote the offending key or value; PEM text is never included.
+    /// quote the offending key or value.
     fn cause(&self) -> Option<String> {
         match self {
             Self::Usage => None,
             Self::Config(error) => Some(error.to_string()),
-            Self::Tls(error) => Some(error.to_string()),
             Self::Signal(error) | Self::Bind(error) => Some(error.to_string()),
         }
     }
@@ -81,11 +78,6 @@ async fn run() -> Result<(), StartupError> {
         Cli::Config(path) => path,
     };
     let cfg = omni_game_midi_relay::config::load_config(&path).map_err(StartupError::Config)?;
-    let tls = omni_game_midi_relay::tls::load_tls(
-        &cfg.config.tls_cert_chain_path,
-        &cfg.config.tls_private_key_path,
-    )
-    .map_err(StartupError::Tls)?;
     #[cfg(unix)]
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .map_err(StartupError::Signal)?;
@@ -100,7 +92,7 @@ async fn run() -> Result<(), StartupError> {
         listener.local_addr().map_err(StartupError::Bind)?.port()
     );
     let (stop, rx) = tokio::sync::watch::channel(false);
-    let server = omni_game_midi_relay::server::serve(listener, Arc::new(cfg), tls, rx);
+    let server = omni_game_midi_relay::server::serve(listener, Arc::new(cfg), rx);
     tokio::pin!(server);
     let signal = async {
         #[cfg(unix)]

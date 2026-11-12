@@ -2,7 +2,7 @@ mod common;
 use bytes::Bytes;
 use common::*;
 use futures_util::StreamExt;
-use omni_game_midi_relay::{server::serve, tls::load_tls};
+use omni_game_midi_relay::server::serve;
 use std::{net::SocketAddr, path::Path, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
@@ -30,10 +30,8 @@ impl WsPeer {
         );
     }
 }
-async fn peer(addr: SocketAddr, f: &Fixture) -> WsPeer {
-    WsPeer::connect(addr, f.client_tls.clone(), "/ws", Some(PROTOCOL))
-        .await
-        .unwrap()
+async fn peer(addr: SocketAddr, _f: &Fixture) -> WsPeer {
+    WsPeer::connect(addr, "/ws", Some(PROTOCOL)).await.unwrap()
 }
 fn packet(timestamp: i64) -> Bytes {
     let mut v = vec![1];
@@ -200,7 +198,7 @@ async fn handshake_and_per_ip_caps_release_expired_slots() {
             held.push(TcpStream::connect(s.addr).await.unwrap());
         }
         assert!(
-            WsPeer::connect(s.addr, f.client_tls.clone(), "/ws", Some(PROTOCOL))
+            WsPeer::connect(s.addr, "/ws", Some(PROTOCOL))
                 .await
                 .is_err(),
             "accepted above admission cap"
@@ -230,7 +228,7 @@ async fn failed_upgrade_close_eof_and_heartbeat_release_slots_and_membership() {
     cfg.timeouts.heartbeat_timeout = Duration::from_secs(2);
     let s = TestServer::spawn(cfg).await;
     assert!(
-        WsPeer::connect(s.addr, f.client_tls.clone(), "/bad", Some(PROTOCOL))
+        WsPeer::connect(s.addr, "/bad", Some(PROTOCOL))
             .await
             .is_err()
     );
@@ -281,24 +279,16 @@ async fn distinct_rooms_have_no_separate_cap_and_leave_restarts_deadline() {
 async fn sender_disappearance_and_server_abort_do_not_leave_live_tasks() {
     let f = Fixture::new();
     let cfg = Arc::new(f.config().validate().unwrap());
-    let tls = load_tls(
-        &cfg.config.tls_cert_chain_path,
-        &cfg.config.tls_private_key_path,
-    )
-    .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (tx, rx) = watch::channel(false);
     drop(tx);
-    tokio::time::timeout(
-        Duration::from_secs(2),
-        serve(listener, cfg.clone(), tls.clone(), rx),
-    )
-    .await
-    .expect("closed shutdown sender ignored");
+    tokio::time::timeout(Duration::from_secs(2), serve(listener, cfg.clone(), rx))
+        .await
+        .expect("closed shutdown sender ignored");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (_tx, rx) = watch::channel(false);
-    let job = tokio::spawn(serve(listener, cfg, tls, rx));
+    let job = tokio::spawn(serve(listener, cfg, rx));
     let mut p = peer(addr, &f).await;
     p.join("abort").await;
     job.abort();
@@ -309,12 +299,8 @@ async fn sender_disappearance_and_server_abort_do_not_leave_live_tasks() {
     assert!(result.is_none() || matches!(result, Some(Err(_))));
     let _rebound = TcpListener::bind(addr).await.unwrap();
 }
-fn config_text(f: &Fixture, addr: SocketAddr) -> String {
-    format!(
-        "listen_addr = \"{addr}\"\ntls_cert_chain_path = {:?}\ntls_private_key_path = {:?}\n",
-        f.dir.path().join("cert.pem"),
-        f.dir.path().join("key.pem")
-    )
+fn config_text(_f: &Fixture, addr: SocketAddr) -> String {
+    format!("listen_addr = \"{addr}\"\n")
 }
 struct ProcessServer {
     addr: SocketAddr,
@@ -412,17 +398,11 @@ async fn run_to_exit(path: &Path) -> std::process::Output {
     .unwrap()
 }
 #[tokio::test]
-async fn bad_cli_config_tls_and_bind_are_failed_process_starts() {
+async fn bad_cli_config_and_bind_are_failed_process_starts() {
     let f = Fixture::new();
-    let other = Fixture::new();
     let path = f.dir.path().join("config.toml");
     let held = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let occupied = held.local_addr().unwrap();
-    let chain_and_key = |cert: &Path, key: &Path| {
-        format!(
-            "listen_addr='127.0.0.1:0'\ntls_cert_chain_path={cert:?}\ntls_private_key_path={key:?}\n"
-        )
-    };
     // Each failure must say what is wrong, not only that startup failed.
     for (text, cause) in [
         ("max_connections =".to_owned(), "invalid TOML configuration"),
@@ -435,27 +415,6 @@ async fn bad_cli_config_tls_and_bind_are_failed_process_starts() {
             "outbound_queue_bytes",
         ),
         (config_text(&f, occupied), "kind=bind detail="),
-        (
-            chain_and_key(
-                &f.dir.path().join("missing.pem"),
-                &f.dir.path().join("key.pem"),
-            ),
-            "tls_cert_chain_path",
-        ),
-        (
-            chain_and_key(
-                &f.dir.path().join("cert.pem"),
-                &f.dir.path().join("absent.key"),
-            ),
-            "tls_private_key_path",
-        ),
-        (
-            chain_and_key(
-                &f.dir.path().join("cert.pem"),
-                &other.dir.path().join("key.pem"),
-            ),
-            "kind=tls",
-        ),
     ] {
         std::fs::write(&path, text).unwrap();
         let out = run_to_exit(&path).await;
@@ -490,9 +449,8 @@ async fn bad_cli_config_tls_and_bind_are_failed_process_starts() {
 }
 #[cfg(unix)]
 #[tokio::test]
-async fn sigterm_restart_certificate_reload_and_log_privacy_are_real() {
+async fn sigterm_restart_and_log_privacy_are_real() {
     let f = Fixture::new();
-    let newer = Fixture::new();
     let path = f.dir.path().join("config.toml");
     std::fs::write(&path, config_text(&f, "127.0.0.1:0".parse().unwrap())).unwrap();
     let process = ProcessServer::spawn(&path).await;
@@ -503,26 +461,6 @@ async fn sigterm_restart_certificate_reload_and_log_privacy_are_real() {
     ))
     .await;
     assert_eq!(p.recv_text().await["type"], "share_accepted");
-    std::fs::copy(
-        newer.dir.path().join("cert.pem"),
-        f.dir.path().join("cert.pem"),
-    )
-    .unwrap();
-    std::fs::copy(
-        newer.dir.path().join("key.pem"),
-        f.dir.path().join("key.pem"),
-    )
-    .unwrap();
-    assert!(
-        WsPeer::connect(
-            process.addr,
-            newer.client_tls.clone(),
-            "/ws",
-            Some(PROTOCOL)
-        )
-        .await
-        .is_err()
-    );
     let mut old = peer(process.addr, &f).await;
     old.join("room-sensitive-7f8ad0").await;
     p.recv_members(2).await;
@@ -546,40 +484,10 @@ async fn sigterm_restart_certificate_reload_and_log_privacy_are_real() {
         assert!(!log.contains(marker), "private data in process log");
     }
     let restarted = ProcessServer::spawn(&path).await;
-    assert!(
-        WsPeer::connect(restarted.addr, f.client_tls.clone(), "/ws", Some(PROTOCOL))
-            .await
-            .is_err()
-    );
-    let mut p = peer(restarted.addr, &newer).await;
+    let mut p = peer(restarted.addr, &f).await;
     assert_eq!(p.join("room-sensitive-7f8ad0").await["member_count"], 1);
     p.assert_quiet().await;
     restarted.stop().await;
-}
-
-#[tokio::test]
-async fn malformed_non_leaf_certificate_is_rejected_before_listener_start() {
-    let f = Fixture::new();
-    let cert = f.dir.path().join("cert.pem");
-    let mut chain = std::fs::read_to_string(&cert).unwrap();
-    chain.push_str("-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n");
-    std::fs::write(&cert, chain).unwrap();
-    let path = f.dir.path().join("config.toml");
-    std::fs::write(&path, config_text(&f, "127.0.0.1:0".parse().unwrap())).unwrap();
-    let output = tokio::time::timeout(
-        Duration::from_secs(5),
-        Command::new(env!("CARGO_BIN_EXE_omni-game-midi-relay"))
-            .arg("--config")
-            .arg(&path)
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .expect("malformed chain started a long-lived process")
-    .unwrap();
-    assert!(!output.status.success());
-    assert!(!String::from_utf8_lossy(&output.stderr).contains("event=listening"));
-    assert!(load_tls(&cert, &f.dir.path().join("key.pem")).is_err());
 }
 
 #[tokio::test]
@@ -590,25 +498,8 @@ async fn malformed_upgrade_multiple_offers_and_unicode_use_real_membership() {
     cfg.limits.max_connections = 2;
     cfg.limits.max_connections_per_ip = 2;
     cfg.limits.max_members_per_room = 2;
-    let cert_path = f.dir.path().join("cert.pem");
-    let cert = std::fs::read_to_string(&cert_path).unwrap();
-    std::io::Write::write_all(
-        &mut std::fs::OpenOptions::new()
-            .append(true)
-            .open(&cert_path)
-            .unwrap(),
-        cert.as_bytes(),
-    )
-    .unwrap();
     let s = TestServer::spawn(cfg).await;
-    let tcp = TcpStream::connect(s.addr).await.unwrap();
-    let mut raw = tokio_rustls::TlsConnector::from(f.client_tls.clone())
-        .connect(
-            rustls::pki_types::ServerName::try_from("localhost").unwrap(),
-            tcp,
-        )
-        .await
-        .unwrap();
+    let mut raw = TcpStream::connect(s.addr).await.unwrap();
     raw.write_all(b"GET /ws HTTP/1.1\r\nHost: localhost\r\n\r\n")
         .await
         .unwrap();
@@ -620,14 +511,9 @@ async fn malformed_upgrade_multiple_offers_and_unicode_use_real_membership() {
         assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
     }
     assert!(!response.starts_with(b"HTTP/1.1 101"));
-    let mut a = WsPeer::connect(
-        s.addr,
-        f.client_tls.clone(),
-        "/ws",
-        Some("unsupported, omni-game-midi-relay.v1"),
-    )
-    .await
-    .unwrap();
+    let mut a = WsPeer::connect(s.addr, "/ws", Some("unsupported, omni-game-midi-relay.v1"))
+        .await
+        .unwrap();
     let mut b = peer(s.addr, &f).await;
     assert_eq!(a.join(" Ho\u{0302}\u{0300}ng ").await["room"], "hồng");
     assert_eq!(b.join("HỒNG").await["member_count"], 2);
@@ -657,20 +543,13 @@ async fn aborting_file_delivery_repairs_surviving_membership_and_quota() {
     cfg.limits.max_connections_per_ip = 2;
     cfg.limits.max_members_per_room = 2;
     let cfg = Arc::new(cfg.validate().unwrap());
-    let tls = tokio_rustls::TlsAcceptor::from(
-        load_tls(
-            &cfg.config.tls_cert_chain_path,
-            &cfg.config.tls_private_key_path,
-        )
-        .unwrap(),
-    );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let admission = Admission::new(2, 2);
     let rooms = Rooms::new(2);
     let (stop, signal) = watch::channel(false);
     let connect = || async {
-        let connection = WsPeer::connect(addr, f.client_tls.clone(), "/ws", Some(PROTOCOL));
+        let connection = WsPeer::connect(addr, "/ws", Some(PROTOCOL));
         let accept = async {
             let (stream, peer) = listener.accept().await.unwrap();
             let permit = admission
@@ -681,7 +560,6 @@ async fn aborting_file_delivery_repairs_surviving_membership_and_quota() {
                 permit,
                 SessionContext {
                     cfg: cfg.clone(),
-                    tls: tls.clone(),
                     rooms: rooms.clone(),
                     shutdown: signal.clone(),
                 },
@@ -761,7 +639,7 @@ async fn accept_errors_do_not_stop_the_relay() {
     drop(idle);
     let mut peer = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            match WsPeer::connect(server.addr, f.client_tls.clone(), "/ws", Some(PROTOCOL)).await {
+            match WsPeer::connect(server.addr, "/ws", Some(PROTOCOL)).await {
                 Ok(peer) => break peer,
                 Err(_) => tokio::time::sleep(Duration::from_millis(200)).await,
             }
@@ -790,27 +668,14 @@ async fn peers_that_vanish_are_not_session_failures() {
     use tokio::io::AsyncWriteExt;
     let f = Fixture::new();
     let cfg = Arc::new(f.config().validate().unwrap());
-    let tls = tokio_rustls::TlsAcceptor::from(
-        load_tls(
-            &cfg.config.tls_cert_chain_path,
-            &cfg.config.tls_private_key_path,
-        )
-        .unwrap(),
-    );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let admission = Admission::new(4, 4);
     let rooms = Rooms::new(4);
     let (_stop, signal) = watch::channel(false);
-    // A joined client can leave without a WebSocket Close in two ways: its TCP connection just
-    // ends, or TLS closes cleanly (close_notify) with no WebSocket Close.
-    for clean_tls_close in [false, true] {
-        let client = tokio::spawn(WsPeer::connect(
-            addr,
-            f.client_tls.clone(),
-            "/ws",
-            Some(PROTOCOL),
-        ));
+    // A joined client can drop its TCP connection or shut down its write side without a WebSocket Close.
+    for shutdown_tcp in [false, true] {
+        let client = tokio::spawn(WsPeer::connect(addr, "/ws", Some(PROTOCOL)));
         let (stream, peer) = listener.accept().await.unwrap();
         let permit = admission.try_acquire(peer.ip()).unwrap();
         let session = tokio::spawn(accept_and_run(
@@ -818,14 +683,13 @@ async fn peers_that_vanish_are_not_session_failures() {
             permit,
             SessionContext {
                 cfg: cfg.clone(),
-                tls: tls.clone(),
                 rooms: rooms.clone(),
                 shutdown: signal.clone(),
             },
         ));
         let mut p = client.await.unwrap().unwrap();
         p.join("gone").await;
-        if clean_tls_close {
+        if shutdown_tcp {
             p.0.get_mut().shutdown().await.unwrap();
         }
         drop(p);
@@ -833,10 +697,7 @@ async fn peers_that_vanish_are_not_session_failures() {
             .await
             .expect("session outlived its vanished peer")
             .unwrap();
-        assert!(
-            result.is_ok(),
-            "clean_tls_close={clean_tls_close}: {result:?}"
-        );
+        assert!(result.is_ok(), "shutdown_tcp={shutdown_tcp}: {result:?}");
     }
 }
 
@@ -851,23 +712,12 @@ async fn a_peer_that_vanishes_during_a_write_is_not_a_session_failure() {
     };
     let f = Fixture::new();
     let cfg = Arc::new(f.config().validate().unwrap());
-    let tls = tokio_rustls::TlsAcceptor::from(
-        load_tls(
-            &cfg.config.tls_cert_chain_path,
-            &cfg.config.tls_private_key_path,
-        )
-        .unwrap(),
-    );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let admission = Admission::new(4, 4);
     let rooms = Rooms::new(4);
     let (_stop, signal) = watch::channel(false);
-    let client = tokio::spawn(WsPeer::connect_with_recv_buffer(
-        addr,
-        f.client_tls.clone(),
-        4096,
-    ));
+    let client = tokio::spawn(WsPeer::connect_with_recv_buffer(addr, 4096));
     let (stream, peer) = listener.accept().await.unwrap();
     let permit = admission.try_acquire(peer.ip()).unwrap();
     let session = tokio::spawn(accept_and_run(
@@ -875,7 +725,6 @@ async fn a_peer_that_vanishes_during_a_write_is_not_a_session_failure() {
         permit,
         SessionContext {
             cfg: cfg.clone(),
-            tls: tls.clone(),
             rooms: rooms.clone(),
             shutdown: signal.clone(),
         },

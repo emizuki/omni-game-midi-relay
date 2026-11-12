@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use omni_game_midi_relay::{config::Config, protocol::*};
 fn config(extra: &str) -> Config {
-    Config::from_toml(&format!("listen_addr = '127.0.0.1:0'\ntls_cert_chain_path = '/tmp/cert'\ntls_private_key_path = '/tmp/key'\n{extra}")).unwrap()
+    Config::from_toml(&format!("listen_addr = '127.0.0.1:0'\n{extra}")).unwrap()
 }
 #[test]
 fn error_code_wire_names_are_stable() {
@@ -208,7 +208,12 @@ fn invalid_configuration_relationships_are_rejected() {
         "heartbeat_timeout_seconds=20",
         "join_timeout_seconds=9223372036854775807",
     ] {
-        assert!(Config::from_toml(&format!("listen_addr='127.0.0.1:0'\ntls_cert_chain_path='c'\ntls_private_key_path='k'\n{extra}")).and_then(Config::validate).is_err(),"{extra}");
+        assert!(
+            Config::from_toml(&format!("listen_addr='127.0.0.1:0'\n{extra}"))
+                .and_then(Config::validate)
+                .is_err(),
+            "{extra}"
+        );
     }
     assert!(Config::from_toml("listen_addr='bad'").is_err());
     // The per-IP cap may equal the process-wide cap.
@@ -220,20 +225,16 @@ fn invalid_configuration_relationships_are_rejected() {
 }
 #[test]
 fn configuration_errors_say_what_and_where() {
-    let text = |extra: &str| {
-        format!(
-            "listen_addr='127.0.0.1:0'\ntls_cert_chain_path='c'\ntls_private_key_path='k'\n{extra}"
-        )
-    };
+    let text = |extra: &str| format!("listen_addr='127.0.0.1:0'\n{extra}");
     let typo = Config::from_toml(&text("max_conections=5\n"))
         .unwrap_err()
         .to_string();
     assert!(typo.contains("max_conections"), "{typo}");
-    assert!(typo.contains("line 4"), "{typo}");
+    assert!(typo.contains("line 2"), "{typo}");
     let wrong_type = Config::from_toml(&text("max_connections='many'\n"))
         .unwrap_err()
         .to_string();
-    assert!(wrong_type.contains("line 4"), "{wrong_type}");
+    assert!(wrong_type.contains("line 2"), "{wrong_type}");
     let relation = Config::from_toml(&text("outbound_queue_bytes=1000\n"))
         .unwrap()
         .validate()
