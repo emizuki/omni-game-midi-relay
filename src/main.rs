@@ -28,7 +28,6 @@ enum StartupError {
     Tls,
     Signal,
     Bind,
-    Accept,
 }
 impl StartupError {
     fn class(&self) -> &'static str {
@@ -38,7 +37,6 @@ impl StartupError {
             Self::Tls => "tls",
             Self::Signal => "signal",
             Self::Bind => "bind",
-            Self::Accept => "accept",
         }
     }
 }
@@ -102,7 +100,12 @@ async fn run() -> Result<(), StartupError> {
         }
     };
     tokio::select! {
-        result=&mut server=>result.map_err(|_|StartupError::Accept),
-        result=signal=>{result?;stop.send_replace(true);server.await.map_err(|_|StartupError::Accept)},
+        () = &mut server => Ok(()),
+        result = signal => {
+            result?;
+            stop.send_replace(true);
+            server.await;
+            Ok(())
+        }
     }
 }

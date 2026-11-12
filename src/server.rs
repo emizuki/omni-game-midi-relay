@@ -4,7 +4,7 @@ use crate::{
     rooms::Rooms,
     session::{SessionContext, accept_and_run},
 };
-use std::{io, sync::Arc};
+use std::{io::ErrorKind, sync::Arc, time::Duration};
 fn log_session_result(
     done: Option<Result<Result<(), crate::session::SessionError>, tokio::task::JoinError>>,
 ) {
@@ -21,35 +21,72 @@ fn log_session_result(
         _ => {}
     }
 }
+/// Pause after a failed accept. Resource errors such as descriptor exhaustion last until some
+/// connection closes, so retrying at once would spin; the pending connection stays queued.
+const ACCEPT_RETRY_DELAY: Duration = Duration::from_secs(1);
 pub async fn serve(
     listener: tokio::net::TcpListener,
     cfg: Arc<ValidatedConfig>,
     tls: Arc<rustls::ServerConfig>,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
-) -> io::Result<()> {
+) {
     let limits = &cfg.config.limits;
     let admission = Admission::new(limits.max_connections, limits.max_connections_per_ip);
     let rooms = Rooms::new(limits.max_members_per_room);
     let acceptor = tokio_rustls::TlsAcceptor::from(tls);
     let mut sessions = tokio::task::JoinSet::new();
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-    let outcome = loop {
+    loop {
         if *shutdown.borrow() {
-            break Ok(());
+            break;
         }
         tokio::select! {
             biased;
-            changed=shutdown.changed()=>{if changed.is_err() || *shutdown.borrow(){break Ok(());}},
-            done=sessions.join_next(),if !sessions.is_empty()=>log_session_result(done),
-            accepted=listener.accept()=>{
-                let(stream,peer)=match accepted{Ok(pair)=>pair,Err(e)=>break Err(e)};
-                if let Some(permit)=admission.try_acquire(peer.ip()) {
-                    let context=SessionContext{cfg:cfg.clone(),tls:acceptor.clone(),rooms:rooms.clone(),shutdown:stop_rx.clone()};
-                    sessions.spawn(async move{accept_and_run(stream,permit,context).await});
+            changed = shutdown.changed() => {
+                if changed.is_err() || *shutdown.borrow() {
+                    break;
+                }
+            }
+            done = sessions.join_next(), if !sessions.is_empty() => log_session_result(done),
+            accepted = listener.accept() => {
+                let (stream, peer) = match accepted {
+                    Ok(pair) => pair,
+                    // One connection died before it was accepted; the listener is fine.
+                    Err(error) if matches!(
+                        error.kind(),
+                        ErrorKind::ConnectionAborted
+                            | ErrorKind::ConnectionReset
+                            | ErrorKind::Interrupted
+                    ) => continue,
+                    Err(error) => {
+                        eprintln!(
+                            "event=accept_failed os_error={}",
+                            error.raw_os_error().unwrap_or(-1)
+                        );
+                        tokio::select! {
+                            biased;
+                            changed = shutdown.changed() => {
+                                if changed.is_err() || *shutdown.borrow() {
+                                    break;
+                                }
+                            }
+                            () = tokio::time::sleep(ACCEPT_RETRY_DELAY) => {}
+                        }
+                        continue;
+                    }
+                };
+                if let Some(permit) = admission.try_acquire(peer.ip()) {
+                    let context = SessionContext {
+                        cfg: cfg.clone(),
+                        tls: acceptor.clone(),
+                        rooms: rooms.clone(),
+                        shutdown: stop_rx.clone(),
+                    };
+                    sessions.spawn(async move { accept_and_run(stream, permit, context).await });
                 }
             }
         }
-    };
+    }
     drop(listener);
     stop_tx.send_replace(true);
     let drain = async {
@@ -57,7 +94,7 @@ pub async fn serve(
             log_session_result(Some(done));
         }
     };
-    if tokio::time::timeout(std::time::Duration::from_secs(5), drain)
+    if tokio::time::timeout(Duration::from_secs(5), drain)
         .await
         .is_err()
     {
@@ -66,5 +103,4 @@ pub async fn serve(
             log_session_result(Some(done));
         }
     }
-    outcome
 }

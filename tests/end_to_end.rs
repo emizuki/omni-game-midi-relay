@@ -294,8 +294,7 @@ async fn sender_disappearance_and_server_abort_do_not_leave_live_tasks() {
         serve(listener, cfg.clone(), tls.clone(), rx),
     )
     .await
-    .expect("closed shutdown sender ignored")
-    .unwrap();
+    .expect("closed shutdown sender ignored");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (_tx, rx) = watch::channel(false);
@@ -324,9 +323,24 @@ struct ProcessServer {
 }
 impl ProcessServer {
     async fn spawn(path: &Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_omni-game-midi-relay"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_omni-game-midi-relay"));
+        command.arg("--config").arg(path);
+        Self::start(command).await
+    }
+    /// Starts the relay under a lowered descriptor limit: the shell lowers it, then replaces itself.
+    #[cfg(unix)]
+    async fn spawn_with_fd_limit(path: &Path, limit: u32) -> Self {
+        let mut command = Command::new("sh");
+        command
+            .arg("-c")
+            .arg(format!("ulimit -n {limit} && exec \"$0\" \"$@\""))
+            .arg(env!("CARGO_BIN_EXE_omni-game-midi-relay"))
             .arg("--config")
-            .arg(path)
+            .arg(path);
+        Self::start(command).await
+    }
+    async fn start(mut command: Command) -> Self {
+        let mut child = command
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true)
@@ -672,4 +686,45 @@ async fn aborting_file_delivery_repairs_surviving_membership_and_quota() {
             .unwrap()
             .unwrap_err();
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn accept_errors_do_not_stop_the_relay() {
+    let f = Fixture::new();
+    let path = f.dir.path().join("config.toml");
+    // Raise the admission caps so the descriptor limit, not an admission cap, is what runs out.
+    std::fs::write(
+        &path,
+        config_text(&f, "127.0.0.1:0".parse().unwrap())
+            + "max_connections = 1024\nmax_connections_per_ip = 1024\n",
+    )
+    .unwrap();
+    let mut server = ProcessServer::spawn_with_fd_limit(&path, 40).await;
+    let mut idle = Vec::new();
+    for _ in 0..50 {
+        // Once the relay has died the remaining connects are refused; the assertion below says so.
+        if let Ok(tcp) = TcpStream::connect(server.addr).await {
+            idle.push(tcp);
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(
+        server.child.try_wait().unwrap().is_none(),
+        "relay exited when accept ran out of file descriptors"
+    );
+    drop(idle);
+    let mut peer = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            match WsPeer::connect(server.addr, f.client_tls.clone(), "/ws", Some(PROTOCOL)).await {
+                Ok(peer) => break peer,
+                Err(_) => tokio::time::sleep(Duration::from_millis(200)).await,
+            }
+        }
+    })
+    .await
+    .expect("relay did not resume accepting after descriptors were released");
+    peer.join("alive").await;
+    let log = server.stop().await;
+    assert!(log.contains("event=accept_failed"), "{log}");
 }

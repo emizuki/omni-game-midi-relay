@@ -71,7 +71,7 @@ impl TestServer {
         let addr = listener.local_addr().unwrap();
         let (stop, shutdown) = watch::channel(false);
         let job = tokio::spawn(async move {
-            serve(listener, cfg, tls, shutdown).await.unwrap();
+            serve(listener, cfg, tls, shutdown).await;
         });
         Self { addr, stop, job }
     }
