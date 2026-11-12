@@ -171,8 +171,10 @@ impl<'de> Deserialize<'de> for Request {
 pub fn parse_request(text: &str) -> Result<Request, ErrorCode> {
     serde_json::from_str(text).map_err(|_| ErrorCode::InvalidMessage)
 }
+/// Everything before a MIDI file's content: type byte, u16 filename length, and a 255-byte name.
+pub const MIDI_ENVELOPE_MAX_BYTES: usize = 3 + 255;
 pub fn parse_binary(bytes: Bytes, limit: usize) -> Result<BinaryPacket, ErrorCode> {
-    if bytes.len() > limit.saturating_add(258) {
+    if bytes.len() > limit.saturating_add(MIDI_ENVELOPE_MAX_BYTES) {
         return Err(ErrorCode::MessageTooLarge);
     }
     let kind = match bytes.first() {

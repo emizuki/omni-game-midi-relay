@@ -1,4 +1,4 @@
-use crate::protocol::server_text_response_bound;
+use crate::protocol::{MIDI_ENVELOPE_MAX_BYTES, server_text_response_bound};
 use serde::Deserialize;
 use std::{
     net::SocketAddr,
@@ -77,8 +77,6 @@ pub struct ValidatedConfig {
     pub config: Config,
     pub max_binary_bytes: usize,
     pub assembly_limit: usize,
-    pub server_text_response_bound: usize,
-    pub min_queue_bytes: usize,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -216,7 +214,7 @@ impl Config {
         if self.tls_private_key_path.as_os_str().is_empty() {
             return Err(ConfigError::InvalidField("tls_private_key_path"));
         }
-        let max_binary_bytes = 258usize
+        let max_binary_bytes = MIDI_ENVELOPE_MAX_BYTES
             .checked_add(self.limits.max_midi_bytes)
             .ok_or(ConfigError::InvalidField("max_midi_bytes"))?;
         let text = server_text_response_bound(self.limits.max_members_per_room);
@@ -238,9 +236,7 @@ impl Config {
         }
         Ok(ValidatedConfig {
             assembly_limit,
-            min_queue_bytes: max_binary_bytes.max(text),
             max_binary_bytes,
-            server_text_response_bound: text,
             config: self,
         })
     }
