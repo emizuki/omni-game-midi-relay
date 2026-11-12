@@ -1,4 +1,8 @@
-use std::{fs::File, io::BufReader, path::Path, sync::Arc};
+use rustls::pki_types::{
+    CertificateDer, PrivateKeyDer,
+    pem::{self, PemObject},
+};
+use std::{path::Path, sync::Arc};
 #[derive(Debug, thiserror::Error)]
 pub enum TlsError {
     #[error("cannot read TLS files: {0}")]
@@ -8,9 +12,17 @@ pub enum TlsError {
     #[error("invalid TLS certificate or key")]
     Config(#[from] rustls::Error),
 }
+fn read_error(error: pem::Error) -> TlsError {
+    match error {
+        pem::Error::Io(error) => TlsError::Io(error),
+        _ => TlsError::Invalid,
+    }
+}
 pub fn load_tls(cert_path: &Path, key_path: &Path) -> Result<Arc<rustls::ServerConfig>, TlsError> {
-    let chain = rustls_pemfile::certs(&mut BufReader::new(File::open(cert_path)?))
-        .collect::<Result<Vec<_>, _>>()?;
+    let chain = CertificateDer::pem_file_iter(cert_path)
+        .map_err(read_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(read_error)?;
     if chain.is_empty() {
         return Err(TlsError::Invalid);
     }
@@ -19,8 +31,7 @@ pub fn load_tls(cert_path: &Path, key_path: &Path) -> Result<Arc<rustls::ServerC
     for cert in chain.iter().skip(1) {
         rustls::server::ParsedCertificate::try_from(cert)?;
     }
-    let key = rustls_pemfile::private_key(&mut BufReader::new(File::open(key_path)?))?
-        .ok_or(TlsError::Invalid)?;
+    let key = PrivateKeyDer::from_pem_file(key_path).map_err(read_error)?;
     Ok(Arc::new(
         rustls::ServerConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),
