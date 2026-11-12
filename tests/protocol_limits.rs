@@ -167,6 +167,29 @@ fn invalid_configuration_relationships_are_rejected() {
     }
     assert!(Config::from_toml("listen_addr='bad'").is_err());
 }
+#[test]
+fn configuration_errors_say_what_and_where() {
+    let text = |extra: &str| {
+        format!(
+            "listen_addr='127.0.0.1:0'\ntls_cert_chain_path='c'\ntls_private_key_path='k'\n{extra}"
+        )
+    };
+    let typo = Config::from_toml(&text("max_conections=5\n"))
+        .unwrap_err()
+        .to_string();
+    assert!(typo.contains("max_conections"), "{typo}");
+    assert!(typo.contains("line 4"), "{typo}");
+    let wrong_type = Config::from_toml(&text("max_connections='many'\n"))
+        .unwrap_err()
+        .to_string();
+    assert!(wrong_type.contains("line 4"), "{wrong_type}");
+    let relation = Config::from_toml(&text("outbound_queue_bytes=1000\n"))
+        .unwrap()
+        .validate()
+        .unwrap_err()
+        .to_string();
+    assert!(relation.contains("outbound_queue_bytes"), "{relation}");
+}
 
 #[test]
 fn derived_write_buffer_overhead_must_fit_platform_capacity() {

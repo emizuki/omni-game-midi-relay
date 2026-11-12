@@ -398,6 +398,19 @@ impl ProcessServer {
         log
     }
 }
+async fn run_to_exit(path: &Path) -> std::process::Output {
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        Command::new(env!("CARGO_BIN_EXE_omni-game-midi-relay"))
+            .arg("--config")
+            .arg(path)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("relay kept running on a configuration that must not start")
+    .unwrap()
+}
 #[tokio::test]
 async fn bad_cli_config_tls_and_bind_are_failed_process_starts() {
     let f = Fixture::new();
@@ -405,48 +418,74 @@ async fn bad_cli_config_tls_and_bind_are_failed_process_starts() {
     let path = f.dir.path().join("config.toml");
     let held = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let occupied = held.local_addr().unwrap();
-    for text in [
-        "max_connections =".to_owned(),
-        config_text(&f, "127.0.0.1:0".parse().unwrap()) + "max_rooms = 1\n",
-        config_text(&f, occupied),
+    let chain_and_key = |cert: &Path, key: &Path| {
         format!(
-            "listen_addr='127.0.0.1:0'\ntls_cert_chain_path={:?}\ntls_private_key_path={:?}\n",
-            f.dir.path().join("missing.pem"),
-            f.dir.path().join("key.pem")
+            "listen_addr='127.0.0.1:0'\ntls_cert_chain_path={cert:?}\ntls_private_key_path={key:?}\n"
+        )
+    };
+    // Each failure must say what is wrong, not only that startup failed.
+    for (text, cause) in [
+        ("max_connections =".to_owned(), "invalid TOML configuration"),
+        (
+            config_text(&f, "127.0.0.1:0".parse().unwrap()) + "max_rooms = 1\n",
+            "max_rooms",
         ),
-        format!(
-            "listen_addr='127.0.0.1:0'\ntls_cert_chain_path={:?}\ntls_private_key_path={:?}\n",
-            f.dir.path().join("cert.pem"),
-            other.dir.path().join("key.pem")
+        (
+            config_text(&f, "127.0.0.1:0".parse().unwrap()) + "outbound_queue_bytes = 1000\n",
+            "outbound_queue_bytes",
+        ),
+        (config_text(&f, occupied), "Address already in use"),
+        (
+            chain_and_key(
+                &f.dir.path().join("missing.pem"),
+                &f.dir.path().join("key.pem"),
+            ),
+            "tls_cert_chain_path",
+        ),
+        (
+            chain_and_key(
+                &f.dir.path().join("cert.pem"),
+                &f.dir.path().join("absent.key"),
+            ),
+            "tls_private_key_path",
+        ),
+        (
+            chain_and_key(
+                &f.dir.path().join("cert.pem"),
+                &other.dir.path().join("key.pem"),
+            ),
+            "kind=tls",
         ),
     ] {
         std::fs::write(&path, text).unwrap();
-        let out = tokio::time::timeout(
-            Duration::from_secs(5),
-            Command::new(env!("CARGO_BIN_EXE_omni-game-midi-relay"))
-                .arg("--config")
-                .arg(&path)
-                .kill_on_drop(true)
-                .output(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        let out = run_to_exit(&path).await;
+        let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success());
-        assert!(!String::from_utf8_lossy(&out.stderr).contains("event=listening"));
+        assert!(!stderr.contains("event=listening"));
+        assert!(stderr.contains(cause), "stderr lacks {cause:?}: {stderr}");
     }
+    let out = run_to_exit(&f.dir.path().join("absent.toml")).await;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(stderr.contains("cannot read configuration"), "{stderr}");
     for args in [
         vec!["--unknown"],
         vec!["--config"],
         vec!["--config", "a", "--config", "b"],
         vec![],
     ] {
-        let out = Command::new(env!("CARGO_BIN_EXE_omni-game-midi-relay"))
-            .args(args)
-            .output()
-            .await
-            .unwrap();
+        let out = tokio::time::timeout(
+            Duration::from_secs(5),
+            Command::new(env!("CARGO_BIN_EXE_omni-game-midi-relay"))
+                .args(args)
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .expect("relay kept running on bad arguments")
+        .unwrap();
         assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("Usage:"));
     }
 }
 #[cfg(unix)]

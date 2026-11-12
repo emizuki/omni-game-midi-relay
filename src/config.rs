@@ -9,8 +9,8 @@ use std::{
 pub enum ConfigError {
     #[error("cannot read configuration: {0}")]
     Read(#[from] std::io::Error),
-    #[error("invalid TOML configuration")]
-    Parse,
+    #[error("invalid TOML configuration: {0}")]
+    Parse(String),
     #[error("invalid configuration field: {0}")]
     InvalidField(&'static str),
 }
@@ -103,9 +103,21 @@ struct Raw {
     heartbeat_interval_seconds: Option<u64>,
     heartbeat_timeout_seconds: Option<u64>,
 }
+/// One-line reason for a TOML error: the line it is on and the message, never the file's text.
+fn describe(text: &str, error: &toml::de::Error) -> String {
+    match error.span() {
+        Some(span) => {
+            let before = &text.as_bytes()[..span.start.min(text.len())];
+            let line = before.iter().filter(|byte| **byte == b'\n').count() + 1;
+            format!("line {line}: {}", error.message())
+        }
+        None => error.message().to_owned(),
+    }
+}
 impl Config {
     pub fn from_toml(text: &str) -> Result<Self, ConfigError> {
-        let r: Raw = toml::from_str(text).map_err(|_| ConfigError::Parse)?;
+        let r: Raw =
+            toml::from_str(text).map_err(|error| ConfigError::Parse(describe(text, &error)))?;
         let d = Limits::default();
         let t = Timeouts::default();
         Ok(Self {
