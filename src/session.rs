@@ -121,6 +121,15 @@ fn binary_size_exceeded(b: &[u8], cfg: &ValidatedConfig) -> bool {
     }
     false
 }
+/// tungstenite hands out message payloads as slices of the connection's read buffer. A queued
+/// 9-byte Play would otherwise keep a multi-MiB allocation alive while being charged 9 bytes
+/// against the recipient's queue limits, so an accepted packet is copied once before fanout.
+fn detach(packet: BinaryPacket) -> BinaryPacket {
+    BinaryPacket {
+        kind: packet.kind,
+        bytes: bytes::Bytes::copy_from_slice(&packet.bytes),
+    }
+}
 struct Upgrade;
 impl tokio_tungstenite::tungstenite::handshake::server::Callback for Upgrade {
     fn on_request(
@@ -328,7 +337,7 @@ pub async fn accept_and_run(
                             } else if packet.kind == PacketKind::Midi && !midi.take(now) {
                                 Err(RoomError::Recoverable(ErrorCode::ShareRateLimited))
                             } else {
-                                c.rooms.relay(reg.id, packet)
+                                c.rooms.relay(reg.id, detach(packet))
                             }
                         }
                         Err(code) => break Ok(End::Application(code)),

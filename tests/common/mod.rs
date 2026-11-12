@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use omni_game_midi_relay::{
