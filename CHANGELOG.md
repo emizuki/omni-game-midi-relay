@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Multi-stage Docker image and GitHub Actions publishing to GitHub Container Registry.
 - Direct TLS WebSocket executable, externally loaded PEM chain/key, strict TOML configuration, and native process shutdown.
 - Anonymous Unicode-normalized named rooms with equal participant authority, membership notifications, and automatic empty-room deletion.
 - Timestamp-transparent play/stop echo and transient opaque MIDI fanout with queue-admission acknowledgments; no host, playback state, stored files, or replay.

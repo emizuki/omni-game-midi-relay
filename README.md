@@ -26,6 +26,21 @@ A failed startup prints `event=startup_failed kind=…` with a `detail="…"` th
 
 Use a hostname covered by the certificate, such as one matching your existing wildcard. Keep normal certificate-chain and hostname verification enabled in clients. Paths are resolved against the process working directory, so use absolute paths for deployment. Files are loaded once at startup: restart after certificate renewal. Existing connections are not hot-reloaded.
 
+## Docker
+
+The GitHub Actions workflow builds pull requests and publishes `ghcr.io/emizuki/omni-game-midi-relay:latest` on pushes to `main`; tags beginning with `v` are published under the same tag. Published images target `linux/amd64` and `linux/arm64`. Package visibility is managed in GitHub Packages.
+
+Copy `config.example.toml` into a directory with your PEM files. Set `listen_addr` to `0.0.0.0:8443` and the PEM paths to `/etc/omni-game-midi-relay/tls/fullchain.pem` and `/etc/omni-game-midi-relay/tls/privkey.pem`. The directory and files must be readable by container UID/GID `65532`; do not make the private key world-readable.
+
+```sh
+docker run -d --name midi-relay --restart unless-stopped \
+  -p 443:8443 \
+  --mount type=bind,src=/absolute/path/to/config-directory,dst=/etc/omni-game-midi-relay,readonly \
+  ghcr.io/emizuki/omni-game-midi-relay:latest
+```
+
+Mount the actual PEM files, not symlinks pointing outside the mounted directory. Restart the container after certificate renewal. For a local build, use `docker build -t midi-relay .` and substitute `midi-relay` for the image above.
+
 ## Connection and protocol
 
 Connect to `wss://YOUR_HOST/ws` with WebSocket subprotocol `omni-game-midi-relay.v1`. `/ws` must be exact, with no query string. Wrong paths/query strings receive HTTP 404; a missing/unsupported subprotocol receives HTTP 400. No HTTP admin or health endpoint is provided.
