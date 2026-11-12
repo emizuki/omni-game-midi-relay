@@ -99,7 +99,10 @@ fn write_deadline(
 enum End {
     Application(ErrorCode),
     Protocol(u16),
+    /// The peer closed the WebSocket: flush our Close reply.
     Peer,
+    /// The transport ended without a WebSocket Close, so nobody is left to answer.
+    Gone,
 }
 enum Event {
     Input(Option<Result<Message, tokio_tungstenite::tungstenite::Error>>),
@@ -288,13 +291,28 @@ pub async fn accept_and_run(
             Event::Input(Some(Ok(Message::Close(_)))) => break Ok(End::Peer),
             Event::Input(None) => break Ok(End::Peer),
             Event::Input(Some(Err(e))) => {
-                use tokio_tungstenite::tungstenite::Error;
-                match e {
+                use std::io::ErrorKind;
+                use tokio_tungstenite::tungstenite::{Error, error::ProtocolError};
+                match &e {
                     Error::Capacity(_) => break Ok(End::Application(ErrorCode::MessageTooLarge)),
                     Error::Utf8(_) => break Ok(End::Protocol(1007)),
+                    Error::Protocol(ProtocolError::ResetWithoutClosingHandshake) => {
+                        break Ok(End::Gone);
+                    }
                     Error::Protocol(_) => break Ok(End::Protocol(1002)),
                     Error::ConnectionClosed | Error::AlreadyClosed => break Ok(End::Peer),
-                    e => break Err(e.into()),
+                    Error::Io(error)
+                        if matches!(
+                            error.kind(),
+                            ErrorKind::UnexpectedEof
+                                | ErrorKind::ConnectionReset
+                                | ErrorKind::ConnectionAborted
+                                | ErrorKind::BrokenPipe
+                        ) =>
+                    {
+                        break Ok(End::Gone);
+                    }
+                    _ => break Err(e.into()),
                 }
             }
             Event::Input(Some(Ok(message))) => {
@@ -401,6 +419,7 @@ pub async fn accept_and_run(
                 .await?
             }
             End::Peer => ws.flush().await?,
+            End::Gone => {}
         }
         Ok::<_, tokio_tungstenite::tungstenite::Error>(())
     })

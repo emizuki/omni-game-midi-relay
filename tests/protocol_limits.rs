@@ -4,6 +4,32 @@ fn config(extra: &str) -> Config {
     Config::from_toml(&format!("listen_addr = '127.0.0.1:0'\ntls_cert_chain_path = '/tmp/cert'\ntls_private_key_path = '/tmp/key'\n{extra}")).unwrap()
 }
 #[test]
+fn error_code_wire_names_are_stable() {
+    for (code, name) in [
+        (ErrorCode::InvalidRoom, "invalid_room"),
+        (ErrorCode::AlreadyJoined, "already_joined"),
+        (ErrorCode::NotJoined, "not_joined"),
+        (ErrorCode::RoomFull, "room_full"),
+        (ErrorCode::ShareRateLimited, "share_rate_limited"),
+        (ErrorCode::InvalidMessage, "invalid_message"),
+        (ErrorCode::MessageTooLarge, "message_too_large"),
+        (ErrorCode::RateLimited, "rate_limited"),
+        (ErrorCode::SlowConsumer, "slow_consumer"),
+        (ErrorCode::JoinTimeout, "join_timeout"),
+        (ErrorCode::HeartbeatTimeout, "heartbeat_timeout"),
+        (ErrorCode::WriteTimeout, "write_timeout"),
+        (ErrorCode::ServerShutdown, "server_shutdown"),
+    ] {
+        // Client-facing identifiers are a stable protocol contract (spec section 10).
+        assert_eq!(code.as_str(), name);
+        let wire = encode_server(ServerMessage::Error { code });
+        assert_eq!(
+            wire.to_text().unwrap(),
+            format!(r#"{{"type":"error","code":"{name}"}}"#)
+        );
+    }
+}
+#[test]
 fn play_bits_and_packet_shapes() {
     for n in [i64::MIN, -1, 0, 1, i64::MAX] {
         let mut raw = vec![1];

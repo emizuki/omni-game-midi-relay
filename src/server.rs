@@ -2,13 +2,14 @@ use crate::{
     config::ValidatedConfig,
     resources::Admission,
     rooms::Rooms,
-    session::{SessionContext, accept_and_run},
+    session::{SessionContext, SessionError, accept_and_run},
 };
 use std::{io::ErrorKind, sync::Arc, time::Duration};
-fn log_session_result(
-    done: Option<Result<Result<(), crate::session::SessionError>, tokio::task::JoinError>>,
-) {
+fn log_session_result(done: Option<Result<Result<(), SessionError>, tokio::task::JoinError>>) {
     match done {
+        Some(Ok(Err(SessionError::Fatal(code)))) => {
+            eprintln!("event=session_closed reason={}", code.as_str());
+        }
         Some(Ok(Err(error))) => eprintln!("event=session_failed kind={}", error.class()),
         Some(Err(error)) => eprintln!(
             "event=session_task_failed kind={}",

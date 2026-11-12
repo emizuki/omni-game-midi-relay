@@ -14,8 +14,7 @@ fn forbidden(ch: char) -> bool {
             | GeneralCategory::ParagraphSeparator
     )
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ErrorCode {
     InvalidRoom,
     AlreadyJoined,
@@ -32,6 +31,24 @@ pub enum ErrorCode {
     ServerShutdown,
 }
 impl ErrorCode {
+    /// The client-facing identifier: sent as `"code"` in error responses and logged as `reason=`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidRoom => "invalid_room",
+            Self::AlreadyJoined => "already_joined",
+            Self::NotJoined => "not_joined",
+            Self::RoomFull => "room_full",
+            Self::ShareRateLimited => "share_rate_limited",
+            Self::InvalidMessage => "invalid_message",
+            Self::MessageTooLarge => "message_too_large",
+            Self::RateLimited => "rate_limited",
+            Self::SlowConsumer => "slow_consumer",
+            Self::JoinTimeout => "join_timeout",
+            Self::HeartbeatTimeout => "heartbeat_timeout",
+            Self::WriteTimeout => "write_timeout",
+            Self::ServerShutdown => "server_shutdown",
+        }
+    }
     pub fn close_code(self) -> Option<u16> {
         match self {
             Self::InvalidMessage | Self::RateLimited | Self::JoinTimeout => Some(1008),
@@ -40,6 +57,11 @@ impl ErrorCode {
             Self::HeartbeatTimeout | Self::ServerShutdown => Some(1001),
             _ => None,
         }
+    }
+}
+impl Serialize for ErrorCode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

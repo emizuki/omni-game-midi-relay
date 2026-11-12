@@ -530,6 +530,12 @@ async fn sigterm_restart_certificate_reload_and_log_privacy_are_real() {
     assert_eq!(p.recv_text().await["code"], "server_shutdown");
     assert_eq!(p.close_code().await, 1001);
     let log = stop.await.unwrap();
+    // Policy closes are not failures, and say why.
+    assert!(
+        log.contains("event=session_closed reason=server_shutdown"),
+        "{log}"
+    );
+    assert!(!log.contains("kind=application_close"), "{log}");
     for marker in [
         "room-sensitive-7f8ad0",
         "file-sensitive-7f8.mid",
@@ -766,4 +772,64 @@ async fn accept_errors_do_not_stop_the_relay() {
     peer.join("alive").await;
     let log = server.stop().await;
     assert!(log.contains("event=accept_failed"), "{log}");
+}
+
+#[tokio::test]
+async fn peers_that_vanish_are_not_session_failures() {
+    use omni_game_midi_relay::{
+        resources::Admission,
+        rooms::Rooms,
+        session::{SessionContext, accept_and_run},
+    };
+    use tokio::io::AsyncWriteExt;
+    let f = Fixture::new();
+    let cfg = Arc::new(f.config().validate().unwrap());
+    let tls = tokio_rustls::TlsAcceptor::from(
+        load_tls(
+            &cfg.config.tls_cert_chain_path,
+            &cfg.config.tls_private_key_path,
+        )
+        .unwrap(),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let admission = Admission::new(4, 4);
+    let rooms = Rooms::new(4);
+    let (_stop, signal) = watch::channel(false);
+    // A joined client can leave without a WebSocket Close in two ways: its TCP connection just
+    // ends, or TLS closes cleanly (close_notify) with no WebSocket Close.
+    for clean_tls_close in [false, true] {
+        let client = tokio::spawn(WsPeer::connect(
+            addr,
+            f.client_tls.clone(),
+            "/ws",
+            Some(PROTOCOL),
+        ));
+        let (stream, peer) = listener.accept().await.unwrap();
+        let permit = admission.try_acquire(peer.ip()).unwrap();
+        let session = tokio::spawn(accept_and_run(
+            stream,
+            permit,
+            SessionContext {
+                cfg: cfg.clone(),
+                tls: tls.clone(),
+                rooms: rooms.clone(),
+                shutdown: signal.clone(),
+            },
+        ));
+        let mut p = client.await.unwrap().unwrap();
+        p.join("gone").await;
+        if clean_tls_close {
+            p.0.get_mut().shutdown().await.unwrap();
+        }
+        drop(p);
+        let result = tokio::time::timeout(Duration::from_secs(5), session)
+            .await
+            .expect("session outlived its vanished peer")
+            .unwrap();
+        assert!(
+            result.is_ok(),
+            "clean_tls_close={clean_tls_close}: {result:?}"
+        );
+    }
 }
