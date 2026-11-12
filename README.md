@@ -22,6 +22,8 @@ cargo run --release -- --config /absolute/path/to/config.toml
 
 Copy [config.example.toml](config.example.toml) and set its listen address and existing PEM certificate chain/private-key paths. The relay terminates TLS itself through `tokio-rustls`; no Caddy or other reverse proxy is required. Port 443 must be free, or choose another port. A successful startup prints `event=listening port=N` to stderr. Invalid arguments/configuration/PEMs, a mismatched key, or a failed bind exit nonzero; there is no plaintext fallback.
 
+A failed startup prints `event=startup_failed kind=…` with a `detail="…"` that names the failing setting, certificate or key field, or OS error. PEM text is never echoed, so a corrupt key file is reported only as malformed.
+
 Use a hostname covered by the certificate, such as one matching your existing wildcard. Keep normal certificate-chain and hostname verification enabled in clients. Paths are resolved against the process working directory, so use absolute paths for deployment. Files are loaded once at startup: restart after certificate renewal. Existing connections are not hot-reloaded.
 
 ## Connection and protocol
@@ -83,6 +85,8 @@ Startup requires the byte queue to fit both the largest MIDI envelope and a cons
 
 One WSS connection carries files and controls. A large transfer can delay subsequent play/stop, and TCP head-of-line blocking remains possible. Finish sharing before synchronized playback; there is no received/ready barrier. `1024` is an admission default, **not** a RAM/throughput/concurrent-upload capacity claim. TLS buffers and independently queued files still cost memory; measure the intended workload before advertising capacity.
 
+Buffers are not shrunk after a large transfer. A connection that has sent a maximum-size MIDI keeps about one `max_midi_bytes` read buffer for its lifetime, and every connection that received one keeps about one `max_midi_bytes` write buffer. Observed locally on macOS arm64 over loopback: after one 4 MiB share to 15 recipients the idle process was about 66 MiB larger. Budget RAM for the file sizes your players actually exchange, or lower `max_midi_bytes`.
+
 ## Client responsibilities
 
 - Synchronize the player's own clock with Cloudflare NTP; the server does not supply or validate time.
@@ -115,6 +119,8 @@ Grant the dedicated account read access to the existing chain/key and traversal 
 
 The unit grants only `CAP_NET_BIND_SERVICE` for port 443, uses a read-only system sandbox and `ProtectHome=true`, and raises `LimitNOFILE` to 4096 for sockets plus process overhead. PEMs under a protected home directory will not be readable: choose an operator-managed readable location or deliberately review the sandbox rather than silently disabling it. Check firewall/network access on the actual deployment.
 
+Every admitted connection holds one file descriptor, so `LimitNOFILE` (or `ulimit -n` outside systemd) must exceed `max_connections` with a margin of at least 64 for the listener, signal handling, and open files; raise both together. If `accept()` fails anyway (descriptor or memory exhaustion), the relay logs `event=accept_failed os_error=N`, keeps every existing session, and retries after one second.
+
 Restart after replacing renewed PEMs:
 
 ```sh
@@ -129,6 +135,8 @@ TLS authenticates the server, not room participants. Room names are convenience 
 
 Runtime logging uses static event/error classes and the bound port. Raw room names, filenames, payloads, private-key material, and peer IPs are not logged. Abrupt loss, broken frames, and backpressure can prevent a clean JSON/Close response; membership/resource cleanup must not depend on one.
 
+Events are `listening`; `startup_failed` (above); `accept_failed os_error=N`; `session_closed reason=<error code>` when the relay ends a session by policy, including `server_shutdown`; `session_failed kind=<class>` for an I/O, handshake, or protocol failure; and `session_task_failed`. A peer that simply disconnects is not a failure, but every failed handshake is logged, so port scanners and TCP health checks appear as `session_failed kind=io`; rate-limit them at the log collector if that is noisy.
+
 ## Verification and release gates
 
 ```sh
@@ -138,9 +146,9 @@ cargo test --all-targets --locked
 cargo build --release --locked
 ```
 
-Permanent tests exercise protocol/resource boundaries, queue charges held during writes, Unicode/strict JSON, concurrent ordering, actual TLS/WSS peers, non-reader eviction, lifecycle cleanup, executable failure exits, SIGTERM, restart/certificate replacement, and actual log privacy.
+Permanent tests exercise protocol/resource boundaries, queue charges held during writes, live-heap accounting for queued packets, Unicode/strict JSON, concurrent ordering, actual TLS/WSS peers, non-reader eviction, lifecycle cleanup, accept failures at a descriptor limit, executable failure exits, SIGTERM, restart/certificate replacement, and actual log privacy.
 
-Observed locally on macOS arm64: the quality gates above passed with 53 tests, and the release binary handled three independent Python WSS clients with normal strict TLS verification against a throwaway CA. Room isolation, timestamp-transparent echo, stop echo, MIDI sender exclusion, leave/rejoin without history, and a local pending-start cancellation/positive-start probe passed. Removing cancellation made the negative probe fail; restoration passed. A fresh release-binary regression smoke also confirmed malformed non-leaf DER rejection before listening, trusted WSS with valid non-leaf certificates, object-valued operation rejection with Close 1008, valid join/play/stop echo, shutdown Close 1001, and log privacy. SIGTERM exited successfully. Temporary keys, clients, and services were not shipped.
+Observed locally on macOS arm64: the quality gates above passed, and the release binary handled three independent Python WSS clients with normal strict TLS verification against a throwaway CA. Room isolation, timestamp-transparent echo, stop echo, MIDI sender exclusion, leave/rejoin without history, and a local pending-start cancellation/positive-start probe passed. Removing cancellation made the negative probe fail; restoration passed. A fresh release-binary regression smoke also confirmed malformed non-leaf DER rejection before listening, trusted WSS with valid non-leaf certificates, object-valued operation rejection with Close 1008, valid join/play/stop echo, shutdown Close 1001, and log privacy. SIGTERM exited successfully. Temporary keys, clients, and services were not shipped.
 
 Local smoke is not public-network or game-input certification. Before release:
 
