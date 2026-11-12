@@ -83,7 +83,12 @@ pub async fn serve(
                         continue;
                     }
                 };
-                if let Some(permit) = admission.try_acquire(peer.ip()) {
+                let permit = if cfg.config.trusted_proxy_ip.is_some_and(|ip| ip.to_canonical() == peer.ip().to_canonical()) {
+                    admission.try_acquire_proxy()
+                } else {
+                    admission.try_acquire(peer.ip())
+                };
+                if let Some(permit) = permit {
                     let context = SessionContext {
                         cfg: cfg.clone(),
                         rooms: rooms.clone(),

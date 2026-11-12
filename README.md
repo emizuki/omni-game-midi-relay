@@ -74,7 +74,7 @@ The configuration is flat TOML. The only required field is `listen_addr`. Option
 | Setting | Default | Scope |
 |---|---:|---|
 | `max_connections` | 1024 | All accepted TCP connections, including WebSocket handshake, unjoined, joined, and closing |
-| `max_connections_per_ip` | 32 | Same stages, per normalized peer IP |
+| `max_connections_per_ip` | 32 | Direct TCP peers and client IPs supplied by the trusted proxy |
 | `max_members_per_room` | 16 | Current joined members |
 | `max_text_bytes` | 1024 | Incoming assembled text |
 | `max_midi_bytes` | 4194304 | MIDI content, excluding envelope |
@@ -92,7 +92,17 @@ The configuration is flat TOML. The only required field is `listen_addr`. Option
 
 Application messages spend the first token bucket; valid MIDI also spends the additional bucket after membership validation. Ping/Pong/Close control frames do not spend either application budget. Recoverable errors do not restart the unjoined deadline. Only a Pong matching the outstanding eight-byte Ping payload clears its deadline; unrelated traffic cannot keep a dead connection alive.
 
-Per-IP admission uses the TCP peer address, not forwarded headers. Behind a proxy, all clients may share the proxy's limit; configure `max_connections_per_ip` accordingly and enforce per-client limits at the proxy. Direct CGNAT users also share a limit. IPv4-mapped IPv6 addresses share their IPv4 budget. Admission rejection closes the TCP socket before the WebSocket upgrade.
+By default per-IP admission uses the TCP peer and ignores forwarded headers. To use a reverse proxy, set `trusted_proxy_ip` to its **actual TCP source IP as seen by the relay**, and configure the proxy to overwrite `X-Forwarded-For` with exactly one client IP, never append or preserve a client-supplied value. The proxy and its network path must be trusted: any process able to connect from that source IP can forge client identities. Direct untrusted peers cannot supply an identity. A trusted proxy request with a missing, repeated, malformed, or comma-separated header is rejected; a client over its limit receives HTTP 429. Pending proxy handshakes count toward the global limit, but not a per-IP limit until the header is received.
+
+For Envoy, add the following to the relay virtual host, using the direct downstream address only when Envoy is the public edge (no preceding proxy):
+
+```yaml
+request_headers_to_add:
+  - header: { key: x-forwarded-for, value: "%DOWNSTREAM_DIRECT_REMOTE_ADDRESS_WITHOUT_PORT%" }
+    append_action: OVERWRITE_IF_EXISTS_OR_ADD
+```
+
+CGNAT users share an IP budget; IPv4-mapped IPv6 addresses share their IPv4 budget. Direct per-IP admission rejection closes TCP before the WebSocket upgrade.
 
 Outbound queues include the message currently being written. Room fanout never waits for a slow socket: overflow removes that member and requests disconnection, while healthy recipients continue. Application-level fanout clones shared byte storage, not a full MIDI buffer for every recipient. Failed/cancelled writes are terminal; an error or Close frame is best effort when the network/framing cannot carry it.
 

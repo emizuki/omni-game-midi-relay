@@ -29,6 +29,7 @@ impl Fixture {
     pub fn config(&self) -> Config {
         Config {
             listen_addr: "127.0.0.1:0".parse().unwrap(),
+            trusted_proxy_ip: None,
             limits: Limits::default(),
             timeouts: Timeouts::default(),
         }

@@ -1,7 +1,7 @@
 use crate::protocol::{MIDI_ENVELOPE_MAX_BYTES, server_text_response_bound};
 use serde::Deserialize;
 use std::{
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     path::Path,
     time::{Duration, Instant},
 };
@@ -67,6 +67,7 @@ impl Default for Timeouts {
 #[derive(Clone, Debug)]
 pub struct Config {
     pub listen_addr: SocketAddr,
+    pub trusted_proxy_ip: Option<IpAddr>,
     pub limits: Limits,
     pub timeouts: Timeouts,
 }
@@ -80,6 +81,7 @@ pub struct ValidatedConfig {
 #[serde(deny_unknown_fields)]
 struct Raw {
     listen_addr: SocketAddr,
+    trusted_proxy_ip: Option<IpAddr>,
     max_connections: Option<usize>,
     max_connections_per_ip: Option<usize>,
     max_members_per_room: Option<usize>,
@@ -116,6 +118,7 @@ impl Config {
         let t = Timeouts::default();
         Ok(Self {
             listen_addr: r.listen_addr,
+            trusted_proxy_ip: r.trusted_proxy_ip.map(|ip| ip.to_canonical()),
             limits: Limits {
                 max_connections: r.max_connections.unwrap_or(d.max_connections),
                 max_connections_per_ip: r

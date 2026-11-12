@@ -149,8 +149,10 @@ fn vanished(error: &tokio_tungstenite::tungstenite::Error) -> bool {
         _ => false,
     }
 }
-struct Upgrade;
-impl tokio_tungstenite::tungstenite::handshake::server::Callback for Upgrade {
+struct Upgrade<'a> {
+    proxy_permit: Option<&'a mut ConnectionPermit>,
+}
+impl tokio_tungstenite::tungstenite::handshake::server::Callback for Upgrade<'_> {
     fn on_request(
         self,
         request: &HttpRequest,
@@ -178,6 +180,23 @@ impl tokio_tungstenite::tungstenite::handshake::server::Callback for Upgrade {
             *error.status_mut() = status;
             return Err(error);
         }
+        if let Some(permit) = self.proxy_permit {
+            let mut values = request.headers().get_all("x-forwarded-for").iter();
+            let ip = values
+                .next()
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<std::net::IpAddr>().ok());
+            let status = match (ip, values.next()) {
+                (Some(ip), None) if permit.assign_ip(ip) => None,
+                (Some(_), None) => Some(StatusCode::TOO_MANY_REQUESTS),
+                _ => Some(StatusCode::BAD_REQUEST),
+            };
+            if let Some(status) = status {
+                let mut error = ErrorResponse::new(None);
+                *error.status_mut() = status;
+                return Err(error);
+            }
+        }
         response.headers_mut().insert(
             "Sec-WebSocket-Protocol",
             HeaderValue::from_static(SUBPROTOCOL),
@@ -187,11 +206,11 @@ impl tokio_tungstenite::tungstenite::handshake::server::Callback for Upgrade {
 }
 pub async fn accept_and_run(
     stream: TcpStream,
-    permit: ConnectionPermit,
+    mut permit: ConnectionPermit,
     mut c: SessionContext,
 ) -> Result<(), SessionError> {
     // Locals drop in reverse order: registration, WS stream, then admission permit.
-    let _permit = permit;
+    let proxy = permit.needs_ip();
     stream.set_nodelay(true)?;
     let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
         .read_buffer_size(16 * 1024)
@@ -204,7 +223,13 @@ pub async fn accept_and_run(
                 .checked_add(4096)
                 .ok_or(SessionError::InvalidBufferSize)?,
         );
-    let handshake = accept_hdr_async_with_config(stream, Upgrade, Some(config));
+    let handshake = accept_hdr_async_with_config(
+        stream,
+        Upgrade {
+            proxy_permit: if proxy { Some(&mut permit) } else { None },
+        },
+        Some(config),
+    );
     let mut ws = tokio::select! {
         biased;
         _=shutdown(&mut c.shutdown)=>return Ok(()),

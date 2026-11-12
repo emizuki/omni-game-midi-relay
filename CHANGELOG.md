@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Multi-stage Docker image and GitHub Actions publishing to GitHub Container Registry.
+- Optional trusted reverse-proxy IP enables per-client admission using a single overwritten `X-Forwarded-For` value.
 - Plaintext WebSocket executable for deployment behind a TLS-terminating reverse proxy, with strict TOML configuration and native process shutdown.
 - Anonymous Unicode-normalized named rooms with equal participant authority, membership notifications, and automatic empty-room deletion.
 - Timestamp-transparent play/stop echo and transient opaque MIDI fanout with queue-admission acknowledgments; no host, playback state, stored files, or replay.

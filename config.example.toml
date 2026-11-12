@@ -1,5 +1,7 @@
 # Plaintext WebSocket: keep this address private to the reverse proxy.
 listen_addr = "127.0.0.1:8080"
+# Set only when the specified TCP peer is a trusted, isolated reverse proxy.
+# trusted_proxy_ip = "127.0.0.1"
 
 max_connections = 1024
 # CGNAT participants share this budget; tune it for the intended audience.

@@ -17,7 +17,7 @@ pub struct Admission {
 }
 pub struct ConnectionPermit {
     owner: Arc<Admission>,
-    ip: IpAddr,
+    ip: Option<IpAddr>,
 }
 impl Admission {
     pub fn new(total: usize, per_ip: usize) -> Arc<Self> {
@@ -28,13 +28,7 @@ impl Admission {
         })
     }
     pub fn try_acquire(self: &Arc<Self>, ip: IpAddr) -> Option<ConnectionPermit> {
-        let ip = match ip {
-            IpAddr::V6(ip) => ip
-                .to_ipv4_mapped()
-                .map(IpAddr::V4)
-                .unwrap_or(IpAddr::V6(ip)),
-            ip => ip,
-        };
+        let ip = ip.to_canonical();
         let mut s = self.counts.lock().unwrap();
         if s.total >= self.total || s.ips.get(&ip).copied().unwrap_or(0) >= self.per_ip {
             return None;
@@ -43,18 +37,46 @@ impl Admission {
         *s.ips.entry(ip).or_default() += 1;
         Some(ConnectionPermit {
             owner: self.clone(),
-            ip,
+            ip: Some(ip),
         })
+    }
+    pub fn try_acquire_proxy(self: &Arc<Self>) -> Option<ConnectionPermit> {
+        let mut s = self.counts.lock().unwrap();
+        if s.total >= self.total {
+            return None;
+        }
+        s.total += 1;
+        Some(ConnectionPermit {
+            owner: self.clone(),
+            ip: None,
+        })
+    }
+}
+impl ConnectionPermit {
+    pub fn needs_ip(&self) -> bool {
+        self.ip.is_none()
+    }
+    pub fn assign_ip(&mut self, ip: IpAddr) -> bool {
+        let ip = ip.to_canonical();
+        let mut s = self.owner.counts.lock().unwrap();
+        if self.ip.is_some() || s.ips.get(&ip).copied().unwrap_or(0) >= self.owner.per_ip {
+            return false;
+        }
+        *s.ips.entry(ip).or_default() += 1;
+        self.ip = Some(ip);
+        true
     }
 }
 impl Drop for ConnectionPermit {
     fn drop(&mut self) {
         let mut s = self.owner.counts.lock().unwrap();
         s.total -= 1;
-        let count = s.ips.get_mut(&self.ip).expect("live connection IP");
-        *count -= 1;
-        if *count == 0 {
-            s.ips.remove(&self.ip);
+        if let Some(ip) = self.ip {
+            let count = s.ips.get_mut(&ip).expect("live connection IP");
+            *count -= 1;
+            if *count == 0 {
+                s.ips.remove(&ip);
+            }
         }
     }
 }
