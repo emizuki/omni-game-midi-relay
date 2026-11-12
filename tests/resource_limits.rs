@@ -86,7 +86,7 @@ async fn close_discards_queued_but_guard_releases_its_own_charge() {
     drop(rx);
     assert_eq!(tx.try_push(data()), Err(QueueError::Closed));
 }
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_admission_never_overbooks() {
     let gate = Admission::new(4, 4);
     let barrier = std::sync::Arc::new(Barrier::new(16));

@@ -509,6 +509,25 @@ mod tests {
         h.sent(p, now + Duration::from_secs(1));
         assert!(!h.due(now + Duration::from_secs(2)));
     }
+    #[test]
+    fn write_budget_yields_to_an_earlier_join_or_pong_deadline() {
+        let now = Instant::now();
+        let budget = Duration::from_secs(15);
+        let after = |secs| Some(now + Duration::from_secs(secs));
+        let expect = |join, pong, secs, code| {
+            assert_eq!(
+                write_deadline(now, budget, join, pong),
+                (now + Duration::from_secs(secs), code)
+            );
+        };
+        expect(None, None, 15, ErrorCode::WriteTimeout);
+        expect(after(5), None, 5, ErrorCode::JoinTimeout);
+        expect(None, after(7), 7, ErrorCode::HeartbeatTimeout);
+        expect(after(9), after(7), 7, ErrorCode::HeartbeatTimeout);
+        expect(after(5), after(7), 5, ErrorCode::JoinTimeout);
+        // A later deadline never stretches the write budget.
+        expect(after(30), after(40), 15, ErrorCode::WriteTimeout);
+    }
 }
 
 #[cfg(test)]

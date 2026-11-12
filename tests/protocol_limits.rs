@@ -39,9 +39,18 @@ fn room_canonicalization_and_unicode_boundaries() {
         "İ".repeat(64),
         "a\u{200b}b".to_owned(),
         "a\u{2028}b".to_owned(),
+        "a\u{2029}b".to_owned(),
     ] {
         assert!(RoomName::parse(&raw).is_err());
     }
+    // Spec step 1 counts raw UTF-8 bytes before trimming: 257 are rejected, 256 trim down to "a".
+    assert!(RoomName::parse(&format!("a{}", " ".repeat(256))).is_err());
+    assert_eq!(
+        RoomName::parse(&format!("a{}", " ".repeat(255)))
+            .unwrap()
+            .as_str(),
+        "a"
+    );
     assert_eq!(
         RoomName::parse(&"🎵".repeat(64)).unwrap().as_str(),
         "🎵".repeat(64)
@@ -106,6 +115,8 @@ fn midi_envelope_and_content_limits() {
         b"\xff",
         b"a\x00",
         "a\u{200b}".as_bytes(),
+        "a\u{2028}".as_bytes(),
+        "a\u{2029}".as_bytes(),
     ] {
         assert_eq!(
             parse_binary(midi(name, b"x"), 32).unwrap_err(),
@@ -154,9 +165,17 @@ fn queue_fits_encoded_unicode_text_and_binary() {
     );
 }
 #[test]
+fn queue_must_also_fit_the_largest_binary_packet() {
+    // 3 + 255 + 1000 = 1258 bytes, far above the 302-byte text bound: only the binary term applies.
+    let c = "max_connections=64\nmax_connections_per_ip=64\nmax_members_per_room=16\nmax_midi_bytes=1000\noutbound_queue_bytes=";
+    assert!(config(&format!("{c}1257")).validate().is_err());
+    assert!(config(&format!("{c}1258")).validate().is_ok());
+}
+#[test]
 fn invalid_configuration_relationships_are_rejected() {
     for extra in [
         "max_connections=1",
+        "max_connections=20\nmax_connections_per_ip=21",
         "message_burst=0",
         "max_midi_bytes=-1",
         "max_rooms=4",
@@ -166,6 +185,12 @@ fn invalid_configuration_relationships_are_rejected() {
         assert!(Config::from_toml(&format!("listen_addr='127.0.0.1:0'\ntls_cert_chain_path='c'\ntls_private_key_path='k'\n{extra}")).and_then(Config::validate).is_err(),"{extra}");
     }
     assert!(Config::from_toml("listen_addr='bad'").is_err());
+    // The per-IP cap may equal the process-wide cap.
+    assert!(
+        config("max_connections=20\nmax_connections_per_ip=20")
+            .validate()
+            .is_ok()
+    );
 }
 #[test]
 fn configuration_errors_say_what_and_where() {

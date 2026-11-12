@@ -161,6 +161,16 @@ impl WsPeer {
             other => panic!("expected close, got {other:?}"),
         }
     }
+    /// A fatal violation: the static error response with `code`, then Close with `close`.
+    pub async fn expect_fatal(&mut self, code: &str, close: u16) {
+        let error = self.recv_text().await;
+        assert_eq!(error["type"], "error");
+        assert_eq!(error["code"], code);
+        match self.recv().await {
+            Message::Close(Some(frame)) => assert_eq!(u16::from(frame.code), close),
+            other => panic!("expected close, got {other:?}"),
+        }
+    }
     pub async fn close(&mut self) {
         self.0.close(None).await.unwrap();
     }

@@ -124,28 +124,34 @@ async fn upgrade_rejects_exact_path_query_and_subprotocol() {
         s.shutdown().await;
     }
 }
+fn is_certificate_error(error: &(dyn std::error::Error + 'static)) -> bool {
+    error
+        .downcast_ref::<std::io::Error>()
+        .and_then(|e| e.get_ref())
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+        .is_some_and(|e| matches!(e, rustls::Error::InvalidCertificate(_)))
+}
 #[tokio::test]
 async fn untrusted_root_and_wrong_hostname_fail_real_tls() {
     let f = Fixture::new();
     let other = Fixture::new();
     let s = TestServer::spawn(f.config()).await;
-    assert!(
-        WsPeer::connect(s.addr, other.client_tls.clone(), "/ws", Some(PROTOCOL))
-            .await
-            .is_err()
-    );
+    let untrusted = WsPeer::connect(s.addr, other.client_tls.clone(), "/ws", Some(PROTOCOL))
+        .await
+        .err()
+        .expect("untrusted certificate accepted");
+    assert!(is_certificate_error(untrusted.as_ref()), "{untrusted}");
     s.shutdown().await;
     let s = TestServer::spawn(f.config()).await;
     let tcp = TcpStream::connect(s.addr).await.unwrap();
-    assert!(
-        TlsConnector::from(f.client_tls.clone())
-            .connect(
-                rustls::pki_types::ServerName::try_from("wrong.example").unwrap(),
-                tcp
-            )
-            .await
-            .is_err()
-    );
+    let wrong_name = TlsConnector::from(f.client_tls.clone())
+        .connect(
+            rustls::pki_types::ServerName::try_from("wrong.example").unwrap(),
+            tcp,
+        )
+        .await
+        .expect_err("certificate accepted for the wrong hostname");
+    assert!(is_certificate_error(&wrong_name), "{wrong_name}");
     s.shutdown().await;
 }
 #[test]
@@ -172,14 +178,22 @@ fn certificate_key_mismatch_and_empty_pem_fail_startup() {
 async fn recoverable_errors_do_not_reset_join_deadline() {
     let f = Fixture::new();
     let mut c = f.config();
-    c.timeouts.join = Duration::from_secs(1);
+    c.timeouts.join = Duration::from_secs(3);
     let s = TestServer::spawn(c).await;
+    let started = std::time::Instant::now();
     let mut p = WsPeer::connect(s.addr, f.client_tls.clone(), "/ws", Some(PROTOCOL))
         .await
         .unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
     p.send_text(r#"{"type":"join","room":""}"#).await;
     assert_eq!(p.recv_text().await["code"], "invalid_room");
-    assert_eq!(p.close_code().await, 1008);
+    p.expect_fatal("join_timeout", 1008).await;
+    // Restarted at the error, the deadline would land near five seconds instead of three.
+    assert!(
+        started.elapsed() < Duration::from_millis(4200),
+        "join deadline moved: {:?}",
+        started.elapsed()
+    );
     s.shutdown().await;
 }
 #[tokio::test]
@@ -384,4 +398,66 @@ async fn object_valued_operation_is_fatal_on_real_wss() {
         assert_eq!(p.close_code().await, 1008);
         s.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn handshake_deadline_also_covers_the_upgrade_after_tls() {
+    let f = Fixture::new();
+    let mut c = f.config();
+    c.timeouts.handshake = Duration::from_secs(1);
+    let s = TestServer::spawn(c).await;
+    let tcp = TcpStream::connect(s.addr).await.unwrap();
+    let mut tls = TlsConnector::from(f.client_tls.clone())
+        .connect(
+            rustls::pki_types::ServerName::try_from("localhost").unwrap(),
+            tcp,
+        )
+        .await
+        .unwrap();
+    // TLS is complete and no upgrade request follows: the server must still hang up on time.
+    let mut byte = [0u8; 1];
+    let hung_up = tokio::time::timeout(Duration::from_secs(4), tls.read(&mut byte)).await;
+    assert!(
+        matches!(hung_up, Ok(Ok(0)) | Ok(Err(_))),
+        "connection stayed open after TLS without an upgrade request"
+    );
+    s.shutdown().await;
+}
+#[tokio::test]
+async fn text_limit_is_inclusive() {
+    let f = Fixture::new();
+    let mut c = f.config();
+    c.limits.max_text_bytes = 64;
+    let s = TestServer::spawn(c).await;
+    let join = |room_len: usize| format!(r#"{{"type":"join","room":"{}"}}"#, "a".repeat(room_len));
+    assert_eq!(join(39).len(), 64);
+    let mut at_limit = WsPeer::connect(s.addr, f.client_tls.clone(), "/ws", Some(PROTOCOL))
+        .await
+        .unwrap();
+    at_limit.send_text(&join(39)).await;
+    assert_eq!(at_limit.recv_text().await["type"], "joined");
+    let mut over = WsPeer::connect(s.addr, f.client_tls.clone(), "/ws", Some(PROTOCOL))
+        .await
+        .unwrap();
+    over.send_text(&join(40)).await;
+    over.expect_fatal("message_too_large", 1009).await;
+    s.shutdown().await;
+}
+#[tokio::test]
+async fn oversized_binary_is_reported_before_the_rate_limit() {
+    let f = Fixture::new();
+    let mut c = f.config();
+    c.limits.message_burst = 1;
+    c.limits.messages_per_second = 1;
+    c.limits.max_midi_bytes = 32;
+    let s = TestServer::spawn(c).await;
+    let mut p = WsPeer::connect(s.addr, f.client_tls.clone(), "/ws", Some(PROTOCOL))
+        .await
+        .unwrap();
+    p.join("a").await; // spends the only application token
+    let mut oversize = vec![3, 0, 1, b'a'];
+    oversize.extend_from_slice(&[7; 33]);
+    p.send_binary(oversize.into()).await;
+    p.expect_fatal("message_too_large", 1009).await;
+    s.shutdown().await;
 }

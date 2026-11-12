@@ -93,3 +93,23 @@ impl TokenBucket {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn releasing_permits_empties_the_per_ip_map() {
+        let gate = Admission::new(8, 8);
+        let permits: Vec<_> = (1..=3)
+            .map(|n| gate.try_acquire(IpAddr::from([192, 0, 2, n])).unwrap())
+            .collect();
+        assert_eq!(gate.counts.lock().unwrap().ips.len(), 3);
+        drop(permits);
+        let counts = gate.counts.lock().unwrap();
+        assert_eq!(counts.total, 0);
+        assert!(
+            counts.ips.is_empty(),
+            "per-IP entries must not outlive their last connection"
+        );
+    }
+}

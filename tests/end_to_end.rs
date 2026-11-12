@@ -274,7 +274,7 @@ async fn distinct_rooms_have_no_separate_cap_and_leave_restarts_deadline() {
     p.leave().await;
     p.send_text(r#"{"type":"leave"}"#).await;
     assert_eq!(p.recv_text().await["code"], "not_joined");
-    assert_eq!(p.close_code().await, 1008);
+    p.expect_fatal("join_timeout", 1008).await;
     s.shutdown().await;
 }
 #[tokio::test]
