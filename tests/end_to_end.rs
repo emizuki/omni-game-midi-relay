@@ -833,3 +833,70 @@ async fn peers_that_vanish_are_not_session_failures() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_peer_that_vanishes_during_a_write_is_not_a_session_failure() {
+    use omni_game_midi_relay::{
+        outbox::outbox,
+        protocol::{RoomName, parse_binary},
+        resources::Admission,
+        rooms::Rooms,
+        session::{SessionContext, accept_and_run},
+    };
+    let f = Fixture::new();
+    let cfg = Arc::new(f.config().validate().unwrap());
+    let tls = tokio_rustls::TlsAcceptor::from(
+        load_tls(
+            &cfg.config.tls_cert_chain_path,
+            &cfg.config.tls_private_key_path,
+        )
+        .unwrap(),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let admission = Admission::new(4, 4);
+    let rooms = Rooms::new(4);
+    let (_stop, signal) = watch::channel(false);
+    let client = tokio::spawn(WsPeer::connect_with_recv_buffer(
+        addr,
+        f.client_tls.clone(),
+        4096,
+    ));
+    let (stream, peer) = listener.accept().await.unwrap();
+    let permit = admission.try_acquire(peer.ip()).unwrap();
+    let session = tokio::spawn(accept_and_run(
+        stream,
+        permit,
+        SessionContext {
+            cfg: cfg.clone(),
+            tls: tls.clone(),
+            rooms: rooms.clone(),
+            shutdown: signal.clone(),
+        },
+    ));
+    let mut p = client.await.unwrap().unwrap();
+    p.join("gone").await;
+    // Another member shares a file. The client never reads, so the relay's write of it blocks
+    // once the small window is full, with the session inside the write rather than the read.
+    let (tx, _unread) = outbox(8, 16 * 1024 * 1024);
+    let member = rooms.register(tx);
+    rooms
+        .join(member.id, RoomName::parse("gone").unwrap())
+        .unwrap();
+    let mut midi = vec![3, 0, 1, b'a'];
+    midi.resize(4 + 4 * 1024 * 1024, 7);
+    rooms
+        .relay(
+            member.id,
+            parse_binary(midi.into(), 4 * 1024 * 1024).unwrap(),
+        )
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The peer leaves with unread data, which resets the connection under the blocked write.
+    drop(p);
+    let result = tokio::time::timeout(Duration::from_secs(5), session)
+        .await
+        .expect("session outlived its peer")
+        .unwrap();
+    assert!(result.is_ok(), "{result:?}");
+}

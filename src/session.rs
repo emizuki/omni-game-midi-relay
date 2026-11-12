@@ -133,6 +133,23 @@ fn detach(packet: BinaryPacket) -> BinaryPacket {
         bytes: bytes::Bytes::copy_from_slice(&packet.bytes),
     }
 }
+/// The transport ended without a WebSocket Close: the peer left (closed, reset, or crashed) and
+/// nobody is left to answer. A timeout or a malformed record is not that.
+fn vanished(error: &tokio_tungstenite::tungstenite::Error) -> bool {
+    use std::io::ErrorKind;
+    use tokio_tungstenite::tungstenite::{Error, error::ProtocolError};
+    match error {
+        Error::Protocol(ProtocolError::ResetWithoutClosingHandshake) => true,
+        Error::Io(error) => matches!(
+            error.kind(),
+            ErrorKind::UnexpectedEof
+                | ErrorKind::ConnectionReset
+                | ErrorKind::ConnectionAborted
+                | ErrorKind::BrokenPipe
+        ),
+        _ => false,
+    }
+}
 struct Upgrade;
 impl tokio_tungstenite::tungstenite::handshake::server::Callback for Upgrade {
     fn on_request(
@@ -291,27 +308,15 @@ pub async fn accept_and_run(
             Event::Input(Some(Ok(Message::Close(_)))) => break Ok(End::Peer),
             Event::Input(None) => break Ok(End::Peer),
             Event::Input(Some(Err(e))) => {
-                use std::io::ErrorKind;
-                use tokio_tungstenite::tungstenite::{Error, error::ProtocolError};
+                use tokio_tungstenite::tungstenite::Error;
+                if vanished(&e) {
+                    break Ok(End::Gone);
+                }
                 match &e {
                     Error::Capacity(_) => break Ok(End::Application(ErrorCode::MessageTooLarge)),
                     Error::Utf8(_) => break Ok(End::Protocol(1007)),
-                    Error::Protocol(ProtocolError::ResetWithoutClosingHandshake) => {
-                        break Ok(End::Gone);
-                    }
                     Error::Protocol(_) => break Ok(End::Protocol(1002)),
                     Error::ConnectionClosed | Error::AlreadyClosed => break Ok(End::Peer),
-                    Error::Io(error)
-                        if matches!(
-                            error.kind(),
-                            ErrorKind::UnexpectedEof
-                                | ErrorKind::ConnectionReset
-                                | ErrorKind::ConnectionAborted
-                                | ErrorKind::BrokenPipe
-                        ) =>
-                    {
-                        break Ok(End::Gone);
-                    }
                     _ => break Err(e.into()),
                 }
             }
@@ -381,6 +386,12 @@ pub async fn accept_and_run(
                 }
             }
         }
+    };
+    // A write that failed because the peer left is a departure too, not a failure.
+    let ending = if matches!(&ending, Err(SessionError::WebSocket(e)) if vanished(e)) {
+        Ok(End::Gone)
+    } else {
+        ending
     };
     c.rooms.remove(reg.id);
     tx.request_close(crate::outbox::CloseReason {
@@ -546,6 +557,28 @@ mod tests {
         expect(after(5), after(7), 5, ErrorCode::JoinTimeout);
         // A later deadline never stretches the write budget.
         expect(after(30), after(40), 15, ErrorCode::WriteTimeout);
+    }
+    #[test]
+    fn only_a_peer_that_left_counts_as_vanished() {
+        use std::io::{Error as IoError, ErrorKind};
+        use tokio_tungstenite::tungstenite::{Error, error::ProtocolError};
+        for kind in [
+            ErrorKind::UnexpectedEof,
+            ErrorKind::ConnectionReset,
+            ErrorKind::ConnectionAborted,
+            ErrorKind::BrokenPipe,
+        ] {
+            assert!(vanished(&Error::Io(IoError::from(kind))), "{kind:?}");
+        }
+        assert!(vanished(&Error::Protocol(
+            ProtocolError::ResetWithoutClosingHandshake
+        )));
+        // A timeout, a malformed record, or a protocol violation is not a peer leaving.
+        assert!(!vanished(&Error::Io(IoError::from(ErrorKind::TimedOut))));
+        assert!(!vanished(&Error::Io(IoError::from(ErrorKind::InvalidData))));
+        assert!(!vanished(&Error::Protocol(
+            ProtocolError::ReceivedAfterClosing
+        )));
     }
 }
 

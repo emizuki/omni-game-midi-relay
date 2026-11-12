@@ -5,21 +5,29 @@ use crate::{
     session::{SessionContext, SessionError, accept_and_run},
 };
 use std::{io::ErrorKind, sync::Arc, time::Duration};
-fn log_session_result(done: Option<Result<Result<(), SessionError>, tokio::task::JoinError>>) {
+fn session_log_line(
+    done: Option<Result<Result<(), SessionError>, tokio::task::JoinError>>,
+) -> Option<String> {
     match done {
-        Some(Ok(Err(SessionError::Fatal(code)))) => {
-            eprintln!("event=session_closed reason={}", code.as_str());
+        // The relay ended the session by policy, whether or not its final response got out.
+        Some(Ok(Err(SessionError::Fatal(code) | SessionError::WriteFailed(code)))) => {
+            Some(format!("event=session_closed reason={}", code.as_str()))
         }
-        Some(Ok(Err(error))) => eprintln!("event=session_failed kind={}", error.class()),
-        Some(Err(error)) => eprintln!(
+        Some(Ok(Err(error))) => Some(format!("event=session_failed kind={}", error.class())),
+        Some(Err(error)) => Some(format!(
             "event=session_task_failed kind={}",
             if error.is_panic() {
                 "panic"
             } else {
                 "cancelled"
             }
-        ),
-        _ => {}
+        )),
+        _ => None,
+    }
+}
+fn log_session_result(done: Option<Result<Result<(), SessionError>, tokio::task::JoinError>>) {
+    if let Some(line) = session_log_line(done) {
+        eprintln!("{line}");
     }
 }
 /// Pause after a failed accept. Resource errors such as descriptor exhaustion last until some
@@ -103,5 +111,30 @@ pub async fn serve(
         while let Some(done) = sessions.join_next().await {
             log_session_result(Some(done));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::ErrorCode;
+    #[test]
+    fn policy_closes_log_their_reason_and_other_errors_log_a_class() {
+        let line = |error| session_log_line(Some(Ok(Err(error))));
+        // Both a final response that was sent and a write cut short by the same decision.
+        assert_eq!(
+            line(SessionError::Fatal(ErrorCode::RateLimited)).as_deref(),
+            Some("event=session_closed reason=rate_limited")
+        );
+        assert_eq!(
+            line(SessionError::WriteFailed(ErrorCode::SlowConsumer)).as_deref(),
+            Some("event=session_closed reason=slow_consumer")
+        );
+        assert_eq!(
+            line(SessionError::HandshakeTimeout).as_deref(),
+            Some("event=session_failed kind=handshake_timeout")
+        );
+        assert_eq!(session_log_line(Some(Ok(Ok(())))), None);
+        assert_eq!(session_log_line(None), None);
     }
 }

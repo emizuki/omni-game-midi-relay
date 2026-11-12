@@ -40,8 +40,8 @@ impl StartupError {
             Self::Bind(_) => "bind",
         }
     }
-    /// Why startup failed. These are fixed texts, setting names, and OS error strings; none of
-    /// them quotes file contents.
+    /// Why startup failed: fixed texts, setting names, and OS error strings. A TOML error may
+    /// quote the offending key or value; PEM text is never included.
     fn cause(&self) -> Option<String> {
         match self {
             Self::Usage => None,

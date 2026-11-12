@@ -93,20 +93,43 @@ impl WsPeer {
     ) -> Result<Self, BoxError> {
         tokio::time::timeout(Duration::from_secs(5), async {
             let tcp = TcpStream::connect(addr).await?;
-            let tls = TlsConnector::from(client)
-                .connect(rustls::pki_types::ServerName::try_from("localhost")?, tcp)
-                .await?;
-            let mut request =
-                format!("wss://localhost:{}{path}", addr.port()).into_client_request()?;
-            if let Some(p) = protocol {
-                request
-                    .headers_mut()
-                    .insert("Sec-WebSocket-Protocol", p.parse()?);
-            }
-            let (ws, _) = client_async(request, tls).await?;
-            Ok::<_, BoxError>(Self(ws))
+            Self::upgrade(tcp, addr, client, path, protocol).await
         })
         .await?
+    }
+    /// A client whose small receive window fills quickly, so the relay's writes to it block
+    /// once it stops reading.
+    pub async fn connect_with_recv_buffer(
+        addr: SocketAddr,
+        client: Arc<rustls::ClientConfig>,
+        bytes: u32,
+    ) -> Result<Self, BoxError> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let socket = tokio::net::TcpSocket::new_v4()?;
+            socket.set_recv_buffer_size(bytes)?;
+            let tcp = socket.connect(addr).await?;
+            Self::upgrade(tcp, addr, client, "/ws", Some(PROTOCOL)).await
+        })
+        .await?
+    }
+    async fn upgrade(
+        tcp: TcpStream,
+        addr: SocketAddr,
+        client: Arc<rustls::ClientConfig>,
+        path: &str,
+        protocol: Option<&str>,
+    ) -> Result<Self, BoxError> {
+        let tls = TlsConnector::from(client)
+            .connect(rustls::pki_types::ServerName::try_from("localhost")?, tcp)
+            .await?;
+        let mut request = format!("wss://localhost:{}{path}", addr.port()).into_client_request()?;
+        if let Some(p) = protocol {
+            request
+                .headers_mut()
+                .insert("Sec-WebSocket-Protocol", p.parse()?);
+        }
+        let (ws, _) = client_async(request, tls).await?;
+        Ok(Self(ws))
     }
     pub async fn send_text(&mut self, s: &str) {
         self.0
