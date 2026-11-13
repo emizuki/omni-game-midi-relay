@@ -47,9 +47,34 @@ fn play_bits_and_packet_shapes() {
         assert!(parse_binary(raw.into(), 32).is_err());
     }
     assert_eq!(
-        parse_binary(Bytes::from_static(&[2]), 32).unwrap().kind,
+        parse_binary(
+            Bytes::from_static(
+                b"\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+            ),
+            32
+        )
+        .unwrap()
+        .kind,
         PacketKind::Stop
     );
+}
+
+#[test]
+fn v2_stop_preserves_id_and_rejects_other_lengths() {
+    let raw =
+        Bytes::from_static(b"\x02\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f");
+    let packet = parse_binary(raw.clone(), 1).unwrap();
+    assert_eq!(packet.kind, PacketKind::Stop);
+    assert_eq!(packet.bytes, raw);
+    for length in [0, 1, 2, 16, 18] {
+        let mut invalid = vec![2];
+        invalid.resize(length, 0);
+        assert_eq!(
+            parse_binary(invalid.into(), 1).unwrap_err(),
+            ErrorCode::InvalidMessage,
+            "accepted Stop of length {length}"
+        );
+    }
 }
 #[test]
 fn room_canonicalization_and_unicode_boundaries() {

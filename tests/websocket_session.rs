@@ -85,9 +85,47 @@ async fn valid_plaintext_websocket_and_joined_control_echo() {
         .await
         .unwrap();
     assert_eq!(p.join("Music").await["room"], "music");
-    p.send_binary(Bytes::from_static(b"\x02")).await;
-    assert_eq!(p.recv_binary().await.as_ref(), b"\x02");
+    p.send_binary(Bytes::from_static(STOP)).await;
+    assert_eq!(p.recv_binary().await.as_ref(), STOP);
     p.close().await;
+    s.shutdown().await;
+}
+
+#[tokio::test]
+async fn v2_protocol_echoes_stop_id() {
+    let f = Fixture::new();
+    let s = TestServer::spawn(f.config()).await;
+    let mut p = WsPeer::connect(s.addr, "/ws", Some("omni-game-midi-relay.v2"))
+        .await
+        .unwrap();
+    p.join("music").await;
+    let stop =
+        Bytes::from_static(b"\x02\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f");
+    p.send_binary(stop.clone()).await;
+    assert_eq!(p.recv_binary().await, stop);
+    p.close().await;
+    s.shutdown().await;
+}
+
+#[tokio::test]
+async fn v2_rejects_v1_subprotocol() {
+    let f = Fixture::new();
+    let s = TestServer::spawn(f.config()).await;
+    let result = WsPeer::connect(s.addr, "/ws", Some("omni-game-midi-relay.v1")).await;
+    let err = match result {
+        Ok(mut p) => {
+            p.close().await;
+            s.shutdown().await;
+            panic!("accepted the retired v1 subprotocol");
+        }
+        Err(err) => err,
+    };
+    match err.downcast_ref::<tokio_tungstenite::tungstenite::Error>() {
+        Some(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+            assert_eq!(response.status().as_u16(), 400);
+        }
+        _ => panic!("unexpected upgrade failure: {err}"),
+    }
     s.shutdown().await;
 }
 #[tokio::test]
@@ -246,7 +284,7 @@ async fn additional_midi_budget_is_recoverable_and_membership_checked_first() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     p.send_binary(data).await;
     assert_eq!(p.recv_text().await["recipient_count"], 0);
-    p.send_binary(Bytes::from_static(b"\x02")).await;
+    p.send_binary(Bytes::from_static(STOP)).await;
     p.recv_binary().await;
     p.close().await;
     s.shutdown().await;

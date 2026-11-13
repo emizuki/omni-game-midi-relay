@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Break the WebSocket protocol to `omni-game-midi-relay.v2`: Stop now carries an opaque 16-byte command ID echoed to every room member; v1 is rejected.
 - Multi-stage Docker image and GitHub Actions publishing to GitHub Container Registry.
 - Optional trusted reverse-proxy IP enables per-client admission using a single overwritten `X-Forwarded-For` value.
 - Plaintext WebSocket executable for deployment behind a TLS-terminating reverse proxy, with strict TOML configuration and native process shutdown.

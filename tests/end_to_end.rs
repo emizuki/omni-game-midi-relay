@@ -63,7 +63,7 @@ async fn share_is_transient_and_commands_are_room_local() {
     a.recv_members(1).await;
     b.join("other").await;
     outside.recv_members(2).await;
-    a.send_binary(Bytes::from_static(b"\x02")).await;
+    a.send_binary(Bytes::from_static(STOP)).await;
     a.recv_binary().await;
     b.assert_quiet().await;
     b.leave().await;
@@ -73,11 +73,52 @@ async fn share_is_transient_and_commands_are_room_local() {
     b.assert_quiet().await;
     a.close().await;
     b.recv_members(1).await;
-    b.send_binary(Bytes::from_static(b"\x02")).await;
-    assert_eq!(b.recv_binary().await.as_ref(), b"\x02");
+    b.send_binary(Bytes::from_static(STOP)).await;
+    assert_eq!(b.recv_binary().await.as_ref(), STOP);
     b.leave().await;
     assert_eq!(b.join("music").await["member_count"], 1);
     b.assert_quiet().await;
+    s.shutdown().await;
+}
+
+#[tokio::test]
+async fn v2_stop_ids_follow_play_and_share_in_room_order() {
+    let f = Fixture::new();
+    let mut config = f.config();
+    config.limits.max_midi_bytes = 1;
+    config.limits.outbound_queue_bytes = 302;
+    let s = TestServer::spawn(config).await;
+    let mut a = WsPeer::connect(s.addr, "/ws", Some("omni-game-midi-relay.v2"))
+        .await
+        .unwrap();
+    let mut b = WsPeer::connect(s.addr, "/ws", Some("omni-game-midi-relay.v2"))
+        .await
+        .unwrap();
+    a.join("music").await;
+    b.join("music").await;
+    a.recv_members(2).await;
+
+    let play = packet(42);
+    a.send_binary(play.clone()).await;
+    assert_eq!(a.recv_binary().await, play);
+    assert_eq!(b.recv_binary().await, play);
+
+    let other_stop = Bytes::from_static(b"\x02BBBBBBBBBBBBBBBB");
+    b.send_binary(other_stop.clone()).await;
+    assert_eq!(b.recv_binary().await, other_stop);
+
+    let shared = Bytes::from_static(b"\x03\x00\x01xM");
+    a.send_binary(shared.clone()).await;
+    assert_eq!(b.recv_binary().await, shared);
+
+    let own_stop = Bytes::from_static(b"\x02AAAAAAAAAAAAAAAA");
+    a.send_binary(own_stop.clone()).await;
+    assert_eq!(a.recv_binary().await, other_stop);
+    assert_eq!(a.recv_text().await["type"], "share_accepted");
+    assert_eq!(a.recv_binary().await, own_stop);
+    assert_eq!(b.recv_binary().await, own_stop);
+    a.close().await;
+    b.close().await;
     s.shutdown().await;
 }
 #[tokio::test]
@@ -178,9 +219,9 @@ async fn non_reader_is_evicted_without_blocking_healthy_file_recipients() {
         assert_eq!(ack["recipient_count"], 2);
     }
     assert!(evicted, "bounded non-reader queue never evicted");
-    a.send_binary(Bytes::from_static(b"\x02")).await;
-    assert_eq!(a.recv_binary().await.as_ref(), b"\x02");
-    assert_eq!(b.recv_binary().await.as_ref(), b"\x02");
+    a.send_binary(Bytes::from_static(STOP)).await;
+    assert_eq!(a.recv_binary().await.as_ref(), STOP);
+    assert_eq!(b.recv_binary().await.as_ref(), STOP);
     s.shutdown().await;
 }
 #[tokio::test]
@@ -511,7 +552,7 @@ async fn malformed_upgrade_multiple_offers_and_unicode_use_real_membership() {
         assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
     }
     assert!(!response.starts_with(b"HTTP/1.1 101"));
-    let mut a = WsPeer::connect(s.addr, "/ws", Some("unsupported, omni-game-midi-relay.v1"))
+    let mut a = WsPeer::connect(s.addr, "/ws", Some("unsupported, omni-game-midi-relay.v2"))
         .await
         .unwrap();
     let mut b = peer(s.addr, &f).await;
@@ -524,9 +565,9 @@ async fn malformed_upgrade_multiple_offers_and_unicode_use_real_membership() {
     a.leave().await;
     assert_eq!(a.join("ΟΣ").await["member_count"], 2);
     b.recv_members(2).await;
-    a.send_binary(Bytes::from_static(b"\x02")).await;
-    assert_eq!(a.recv_binary().await.as_ref(), b"\x02");
-    assert_eq!(b.recv_binary().await.as_ref(), b"\x02");
+    a.send_binary(Bytes::from_static(STOP)).await;
+    assert_eq!(a.recv_binary().await.as_ref(), STOP);
+    assert_eq!(b.recv_binary().await.as_ref(), STOP);
     s.shutdown().await;
 }
 
@@ -585,9 +626,9 @@ async fn aborting_file_delivery_repairs_surviving_membership_and_quota() {
     let (mut replacement, replacement_job) = connect().await;
     assert_eq!(replacement.join("abort-live").await["member_count"], 2);
     anchor.recv_members(2).await;
-    replacement.send_binary(Bytes::from_static(b"\x02")).await;
-    assert_eq!(anchor.recv_binary().await.as_ref(), b"\x02");
-    assert_eq!(replacement.recv_binary().await.as_ref(), b"\x02");
+    replacement.send_binary(Bytes::from_static(STOP)).await;
+    assert_eq!(anchor.recv_binary().await.as_ref(), STOP);
+    assert_eq!(replacement.recv_binary().await.as_ref(), STOP);
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             match victim.0.next().await {

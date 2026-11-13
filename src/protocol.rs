@@ -179,7 +179,7 @@ pub fn parse_binary(bytes: Bytes, limit: usize) -> Result<BinaryPacket, ErrorCod
     }
     let kind = match bytes.first() {
         Some(1) if bytes.len() == 9 => PacketKind::Play,
-        Some(2) if bytes.len() == 1 => PacketKind::Stop,
+        Some(2) if bytes.len() == 17 => PacketKind::Stop,
         Some(3) => {
             let length = bytes.get(1..3).ok_or(ErrorCode::InvalidMessage)?;
             let n = u16::from_be_bytes([length[0], length[1]]) as usize;

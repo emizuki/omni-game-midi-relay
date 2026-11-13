@@ -17,8 +17,10 @@ async fn next(rx: &mut OutboxRx) -> Message {
 async fn text(rx: &mut OutboxRx) -> Value {
     serde_json::from_str(next(rx).await.to_text().unwrap()).unwrap()
 }
+const STOP: &[u8] = b"\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+
 fn stop() -> BinaryPacket {
-    parse_binary(Bytes::from_static(b"\x02"), 32).unwrap()
+    parse_binary(Bytes::from_static(STOP), 32).unwrap()
 }
 fn share() -> BinaryPacket {
     parse_binary(Bytes::from_static(b"\x03\x00\x01aX"), 32).unwrap()
@@ -38,7 +40,7 @@ async fn equal_authority_and_creator_departure() {
     r.relay(rb.id, stop()).unwrap();
     assert_eq!(
         next(&mut a).await,
-        Message::Binary(Bytes::from_static(b"\x02"))
+        Message::Binary(Bytes::from_static(STOP))
     );
     next(&mut b).await;
     drop(ra);
@@ -51,7 +53,7 @@ async fn equal_authority_and_creator_departure() {
     r.relay(rb.id, stop()).unwrap();
     assert_eq!(
         next(&mut b).await,
-        Message::Binary(Bytes::from_static(b"\x02"))
+        Message::Binary(Bytes::from_static(STOP))
     );
 }
 #[tokio::test]
@@ -193,7 +195,7 @@ async fn concurrent_senders_have_identical_observer_order() {
     assert_eq!(
         vectors[0]
             .iter()
-            .filter(|m| matches!(m,Message::Binary(b) if b.as_ref()==b"\x02"))
+            .filter(|m| matches!(m,Message::Binary(b) if b.as_ref()==STOP))
             .count(),
         16
     );

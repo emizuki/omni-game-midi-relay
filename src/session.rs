@@ -50,7 +50,7 @@ impl SessionError {
         }
     }
 }
-const SUBPROTOCOL: &str = "omni-game-midi-relay.v1";
+const SUBPROTOCOL: &str = "omni-game-midi-relay.v2";
 async fn shutdown(signal: &mut watch::Receiver<bool>) {
     loop {
         let stopping = *signal.borrow_and_update();

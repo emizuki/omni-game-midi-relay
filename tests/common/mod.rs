@@ -16,7 +16,8 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest},
 };
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
-pub const PROTOCOL: &str = "omni-game-midi-relay.v1";
+pub const PROTOCOL: &str = "omni-game-midi-relay.v2";
+pub const STOP: &[u8] = b"\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
 pub struct Fixture {
     pub dir: tempfile::TempDir,
 }

@@ -43,7 +43,7 @@ For a local build, use `docker build -t midi-relay .` and substitute `midi-relay
 
 ## Connection and protocol
 
-Connect to `wss://YOUR_HOST/ws` with WebSocket subprotocol `omni-game-midi-relay.v1`. `/ws` must be exact, with no query string. Wrong paths/query strings receive HTTP 404; a missing/unsupported subprotocol receives HTTP 400. No HTTP admin or health endpoint is provided.
+Connect to `wss://YOUR_HOST/ws` with WebSocket subprotocol `omni-game-midi-relay.v2`. `/ws` must be exact, with no query string. Wrong paths/query strings receive HTTP 404; a missing/unsupported subprotocol receives HTTP 400. The v1 subprotocol is no longer accepted. No HTTP admin or health endpoint is provided.
 
 Join and leave use strict JSON text messages:
 
@@ -60,10 +60,12 @@ Room normalization is trim → NFC → Unicode default lowercase → NFC. Succes
 | Binary command | Layout | Recipients |
 |---|---|---|
 | Play | `0x01` + signed i64 big-endian Unix nanoseconds (exactly 9 bytes) | All current room members, including sender |
-| Stop | `0x02` (exactly 1 byte) | All current room members, including sender |
+| Stop | `0x02` + opaque 16-byte command ID (exactly 17 bytes) | All current room members, including sender |
 | MIDI | `0x03` + u16 big-endian filename byte count + UTF-8 basename + nonempty opaque file | Current room members except sender |
 
 The filename is 1–255 UTF-8 bytes; path separators, control/format characters, and `.`/`..` are rejected. The relay does not parse MIDI content or interpret the Play timestamp. Past, negative, and distant-future timestamp bits are forwarded unchanged, without waiting for playback time.
+
+The initiating client generates a fresh unpredictable Stop ID and matches its echoed Stop to that ID. The relay forwards the ID unchanged, keeps no ID state and does not authenticate it. This is a breaking change from the former one-byte Stop; v1 clients cannot connect.
 
 `share_accepted.recipient_count` counts successful outbound queue admissions, **not** completed delivery, import, matching files, or readiness. Nothing is cached or replayed to late joiners; other members must share again if needed.
 
@@ -118,6 +120,7 @@ Buffers are not shrunk after a large transfer. A connection that has sent a maxi
 - Schedule from the echoed Play, not an independent optimistic local start; the relay echoes to the sender too.
 - Handle replacement Play and late commands according to the player policy.
 - Stop must cancel pending starts as well as active playback and release held game keys.
+- A locally initiated Stop must release held keys immediately and suppress incoming Play until the echoed Stop with the same ID arrives. Other participants' Stop IDs do not clear that barrier. Apply control packets in receive order; if sending fails or the connection is lost, clean up and do not assume others received Stop. Large file transfers can delay the echo.
 - Initiating leave or losing the connection must perform the same local cleanup. Stop applying old-room commands on leave; packets already admitted may arrive before `left`. Wait for `left` before joining another room.
 - Reconnect is fresh membership: do not resume/replay an old command automatically.
 - Validate received filenames/content/import limits in the actual player. A peer can send different files, lack a file, or ignore synchronization; this relay cannot establish readiness.
